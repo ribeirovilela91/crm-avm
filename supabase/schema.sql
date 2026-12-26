@@ -492,14 +492,86 @@ begin
   return new;
 end $$;
 
--- Novo usuário do Auth -> perfil aguardando aprovação (ninguém vira gestor sozinho).
+-- Pré-autorização: e-mails cadastrados pelo gestor (SQL Editor) entram já aprovados, com o papel definido,
+-- e (opcional) assumem uma carteira gerenciada. Regras de segurança (revisão do crítico):
+--  * só com e-mail CONFIRMADO e só para conta SEM SENHA na confirmação (criada por "Invite user" no painel):
+--    impede o pré-sequestro (alguém cadastra o e-mail antes com senha própria e herda a carteira);
+--  * nunca rebaixa gestor nem reaplica em perfil já aprovado (salvo p_forcar, manual, no SQL Editor);
+--  * erro na migração não derruba a confirmação do Auth: fica registrado na auditoria.
+create table if not exists crm_priv.pre_autorizados (
+  email               text primary key check (email = lower(btrim(email)) and email ~ '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$'),
+  papel               text not null check (papel in ('assistente', 'executivo')),
+  carteira_gerenciada uuid references public.carteiras (id) on delete set null,
+  criado_em           timestamptz not null default now(),
+  constraint pre_autorizados_carteira_so_exec check (papel = 'executivo' or carteira_gerenciada is null)
+);
+create unique index if not exists pre_autorizados_carteira_unica
+  on crm_priv.pre_autorizados (carteira_gerenciada) where carteira_gerenciada is not null;
+revoke all on crm_priv.pre_autorizados from public, anon, authenticated;
+
+create or replace function crm_priv.aplicar_pre_autorizacao(p_usuario uuid, p_forcar boolean default false) returns text
+language plpgsql security definer set search_path = '' as $$
+declare u record; pa crm_priv.pre_autorizados; pf public.perfis; v_old uuid;
+begin
+  select id, lower(btrim(email)) as email, email_confirmed_at, coalesce(encrypted_password, '') as senha
+    into u from auth.users where id = p_usuario;
+  if not found or u.email_confirmed_at is null then return 'ignorado: conta inexistente ou e-mail não confirmado'; end if;
+  select * into pa from crm_priv.pre_autorizados where email = u.email for update;
+  if not found then return 'ignorado: e-mail não pré-autorizado'; end if;
+  select * into pf from public.perfis where id = p_usuario for update;
+  if not found then return 'ignorado: sem perfil'; end if;
+  if pf.papel = 'gestor' then return 'ignorado: conta de gestor'; end if;
+  if not p_forcar then
+    if pf.aprovado then return 'ignorado: perfil já aprovado (rode com p_forcar => true)'; end if;
+    if u.senha <> '' then return 'ignorado: conta criada com senha antes da confirmação (use Convidar usuário)'; end if;
+  end if;
+  update public.perfis set aprovado = true, ativo = true, papel = pa.papel, aprovado_em = now() where id = p_usuario;
+  if pa.papel = 'executivo' then
+    insert into public.carteiras (id, dono) values (p_usuario, p_usuario) on conflict (id) do update set ativo = true;
+    select id into v_old from public.carteiras where id = pa.carteira_gerenciada and gerenciada and dono is null for update;
+    if v_old is not null then
+      update public.empresas set carteira_id = p_usuario where carteira_id = v_old;
+      update public.oportunidades set carteira_id = p_usuario where carteira_id = v_old;
+      update public.visitas set carteira_id = p_usuario where carteira_id = v_old;
+      update public.delegacoes set carteira_id = p_usuario where carteira_id = v_old;
+      update public.listas_status set carteira_id = p_usuario where carteira_id = v_old;
+      update public.carteiras c set apelido = case when c.apelido = '' then o.apelido else c.apelido end,
+                                    tipo    = case when c.tipo = ''    then o.tipo    else c.tipo end
+        from public.carteiras o where c.id = p_usuario and o.id = v_old;
+      delete from public.carteiras where id = v_old;
+    end if;
+  end if;
+  delete from crm_priv.pre_autorizados where email = u.email;
+  insert into public.auditoria (por, tabela, registro_id, acao, dados)
+  values (auth.uid(), 'pre_autorizados', p_usuario::text, 'pre_autorizacao',
+          jsonb_build_object('email', u.email, 'papel', pa.papel, 'carteira_gerenciada', v_old));
+  return 'OK: ' || u.email || ' aprovado como ' || pa.papel || coalesce(' (assumiu a carteira ' || v_old || ')', '');
+end $$;
+revoke all on function crm_priv.aplicar_pre_autorizacao(uuid, boolean) from public, anon, authenticated;
+
+-- Novo usuário do Auth -> perfil aguardando aprovação (ninguém vira gestor sozinho), salvo pré-autorizado.
 create or replace function crm_priv.tg_auth_usuario() returns trigger
 language plpgsql security definer set search_path = '' as $$
-declare v_email text := lower(coalesce(new.email, '')); v_nome text;
+declare v_email text := lower(btrim(coalesce(new.email, ''))); v_nome text; v_res text;
 begin
   v_nome := left(coalesce(nullif(trim(new.raw_user_meta_data ->> 'nome'), ''), split_part(v_email, '@', 1)), 80);
   insert into public.perfis (id, email, nome) values (new.id, v_email, v_nome)
     on conflict (id) do update set email = excluded.email;
+  if new.email_confirmed_at is not null
+     and (tg_op = 'INSERT' or old.email_confirmed_at is null or new.email is distinct from old.email)
+     and exists (select 1 from crm_priv.pre_autorizados where email = v_email) then
+    begin
+      v_res := crm_priv.aplicar_pre_autorizacao(new.id);
+      if v_res like 'ignorado:%' then
+        insert into public.auditoria (por, tabela, registro_id, acao, dados)
+        values (null, 'pre_autorizados', new.id::text, 'pre_autorizacao_ignorada', jsonb_build_object('email', v_email, 'motivo', v_res));
+      end if;
+    exception when others then
+      insert into public.auditoria (por, tabela, registro_id, acao, dados)
+      values (null, 'pre_autorizados', new.id::text, 'pre_autorizacao_falhou',
+              jsonb_build_object('email', v_email, 'erro', sqlerrm, 'sqlstate', sqlstate));
+    end;
+  end if;
   return new;
 end $$;
 
