@@ -3,7 +3,7 @@
 // agora sobre Supabase (Postgres + Auth e-mail/senha + RLS + Realtime). A tela (ui.js, ui-kit.js, relatorios.js)
 // continua lendo STORE e chamando as mesmas funções.
 //
-// Carregamento: supabase-js v2 (versão fixa) vem de cdn.jsdelivr.net por import() dinâmico dentro de init();
+// Carregamento: supabase-js 2.121.0 vem do próprio site (vendor/supabase-js-2.121.0.umd.js, <script> no index.html), sem CDN.
 // config.js (mesma pasta) exporta SUPABASE_URL e SUPABASE_ANON_KEY (chave pública "anon"/"publishable").
 // NUNCA colocar a chave service_role no front.
 //
@@ -13,6 +13,7 @@
 //                         "sem_acesso"      -> com estado().motivo = "aguardando_aprovacao" | "inativo" | "config_ausente" |
 //                                              "sem_perfil"; mostrar estado().mensagem (texto pronto em pt-BR)
 // estado().motivo (string) e estado().sessao (= sessao()) são novos.
+// Fluxo de e-mail: PKCE (?code=) — o link de nova senha precisa ser aberto no mesmo navegador em que foi pedido.
 // Autenticação:  entrar(email, senha) · sair() · cadastrar(email, senha, nome) (ou cadastrar({email, senha, nome}))
 //                recuperarSenha(email) · redefinirSenha(novaSenha) · sessao() · alterarMeuNome(nome)
 // Usuários (gestor): listarUsuarios() · aprovarUsuario(id, papel) · definirPapel(id, papel) · desativarUsuario(id, ativo=false)
@@ -518,36 +519,50 @@ function exigirValido(r) {
 }
 
 // ============================================================ configuração / cliente
-const SUPABASE_JS_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/+esm';
+// supabase-js 2.121.0 vem do PRÓPRIO site (vendor/supabase-js-2.121.0.umd.js, carregado por <script> no index.html;
+// cópia do pacote npm, sha256 4ec3b7e8…b782) — não depende de CDN de terceiros.
 const FONTES_CNPJ = [
   ['brasilapi', (c) => `https://brasilapi.com.br/api/cnpj/v1/${c}`],
   ['minhareceita', (c) => `https://minhareceita.org/${c}`],
 ];
 let CONFIG = { SUPABASE_URL: '', SUPABASE_ANON_KEY: '', SITE_URL: '', CONSULTAR_CNPJ_AO_SALVAR: true };
 
-// Links de confirmação/recuperação (fluxo "implicit") chegam com #access_token=...&type=... — capturados ANTES da
-// tela ler o hash (ui.js importa este módulo antes de rotear) e tirados da barra de endereço.
+// Links dos e-mails (fluxo PKCE): voltam como ?code=... (ou ?error_description=...). Capturados ANTES da tela
+// rotear e tirados da barra de endereço. Tokens soltos no #hash (fluxo implicit) NÃO são aceitos (evita
+// "login CSRF": alguém mandar um link que loga a vítima na conta dele).
+const CHAVE_RECUP = 'avm-crm-recuperacao';
 const _retornoUrl = (() => {
   try {
     const loc = globalThis.location;
-    if (!loc || typeof loc.hash !== 'string') return null;
-    const h = loc.hash.replace(/^#/, '');
-    if (!/(^|&)(access_token|error_description|error_code)=/.test(h)) return null;
-    const p = new URLSearchParams(h);
-    const r = { access_token: p.get('access_token') || '', refresh_token: p.get('refresh_token') || '', type: p.get('type') || '',
-      erro: p.get('error_description') || p.get('error_code') || '' };
-    try { globalThis.history?.replaceState?.(null, '', loc.pathname + loc.search); } catch (e) { /* ok */ }
-    return r;
+    if (!loc || typeof loc.search !== 'string') return null;
+    const q = new URLSearchParams(loc.search);
+    const h = new URLSearchParams(String(loc.hash || '').replace(/^#/, ''));
+    const code = q.get('code') || '';
+    const erro = q.get('error_description') || q.get('error_code') || h.get('error_description') || h.get('error_code') || '';
+    const tokensNoHash = h.has('access_token') || h.has('refresh_token');
+    if (!code && !erro && !tokensNoHash) return null;
+    for (const k of ['code', 'error', 'error_code', 'error_description', 'type']) q.delete(k);
+    const resto = q.toString();
+    const hash = (erro || tokensNoHash) ? '' : loc.hash;
+    try { globalThis.history?.replaceState?.(null, '', loc.pathname + (resto ? '?' + resto : '') + hash); } catch (e) { /* ok */ }
+    return { code, erro, ignorado: tokensNoHash && !code };
   } catch (e) { return null; }
 })();
+function lerMarcaRecuperacao() {
+  try { const t = Number(globalThis.localStorage?.getItem(CHAVE_RECUP) || 0); return t && Date.now() - t < 2 * 3600 * 1000; } catch (e) { return false; }
+}
+function marcaRecuperacao(on) {
+  try { if (on) globalThis.localStorage?.setItem(CHAVE_RECUP, String(Date.now())); else globalThis.localStorage?.removeItem(CHAVE_RECUP); } catch (e) { /* ok */ }
+}
 
 async function criarCliente() {
   try { const m = await import('./config.js'); CONFIG = { ...CONFIG, ...(m.default || {}), ...m }; } catch (e) { /* sem config */ }
   if (globalThis.__CRM_SUPABASE__) return globalThis.__CRM_SUPABASE__;   // testes injetam um cliente
   if (!CONFIG.SUPABASE_URL || !CONFIG.SUPABASE_ANON_KEY) return null;
-  const { createClient } = await import(SUPABASE_JS_URL);
+  const createClient = globalThis.supabase && globalThis.supabase.createClient;
+  if (typeof createClient !== 'function') throw new Error('supabase-js não carregou (vendor/supabase-js-2.121.0.umd.js)');
   return createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
-    auth: { flowType: 'implicit', detectSessionInUrl: false, persistSession: true, autoRefreshToken: true, storageKey: 'avm-crm-auth' },
+    auth: { flowType: 'pkce', detectSessionInUrl: false, persistSession: true, autoRefreshToken: true, storageKey: 'avm-crm-auth' },
     realtime: { params: { eventsPerSecond: 20 } },
   });
 }
@@ -575,7 +590,7 @@ let _jaPronto = false;
 let _canal = null, _canalLista = null, _canalPerfil = null;
 let _buffer = null;               // eventos realtime recebidos durante a carga
 let _geracao = 0;                 // muda a cada login/logout (descarta respostas antigas)
-let _bootPromise = null, _bootUid = null;
+let _bootPromise = null, _bootUid = null, _recupTratada = false;
 const MSG_SEM_REDE_CARGA = 'Sem conexão, aguardando dados.';
 const MSG_LENTO = 'Os dados ainda não carregaram. Verifique a conexão.';
 const MSG_OFFLINE = 'Sem conexão – alterações bloqueadas';
@@ -989,6 +1004,7 @@ export async function recuperarSenha(email) {
   exigirCliente();
   if (!RE_EMAIL.test(str(email))) throw new ErroCRM('validacao', 'Informe um e-mail válido.', { campos: { email: 'Informe um e-mail válido.' } });
   let r;
+  marcaRecuperacao(true);
   try { r = await _sb.auth.resetPasswordForEmail(str(email).toLowerCase(), { redirectTo: urlSite() }); } catch (e) { throw erroAuth(e); }
   if (r.error) throw erroAuth(r.error);
   return { mensagem: 'Se o e-mail estiver cadastrado, você vai receber um link para criar uma nova senha.' };
@@ -1002,6 +1018,7 @@ export async function redefinirSenha(novaSenha) {
   if (r.error) throw erroAuth(r.error);
   const eraRecuperacao = _recuperacao;
   _recuperacao = false;
+  marcaRecuperacao(false);
   if (eraRecuperacao) await iniciarSessao(_sessao, { forcar: true });
   return { mensagem: 'Senha alterada.' };
 }
@@ -1253,18 +1270,26 @@ export async function init({ onChange, onStatus } = {}) {
     setTimeoutUnref(() => {
       if (ev === 'SIGNED_OUT') { // evento atrasado não pode derrubar um login novo: confere a sessão atual
         _sb.auth.getSession().then((r) => { if (!r?.data?.session && _sessao) encerrarSessao(); }).catch(() => {}); return; }
-      if (ev === 'PASSWORD_RECOVERY') { _recuperacao = true; _sessao = session; setEstado('redefinir_senha', { mensagem: 'Crie uma nova senha.', motivo: 'redefinir_senha' }); return; }
+      if (ev === 'PASSWORD_RECOVERY') { if (session && !_recupTratada) { _recupTratada = true; _recuperacao = true; _sessao = session; setEstado('redefinir_senha', { mensagem: 'Crie uma nova senha.', motivo: 'redefinir_senha' }); } return; }
       if (ev === 'TOKEN_REFRESHED' || ev === 'USER_UPDATED') { if (session) _sessao = session; return; }
       if (ev === 'SIGNED_IN' && session && session.user?.id !== _bootUid) iniciarSessao(session).catch(() => {});
     }, 0);
   });
   // retorno de link de e-mail (confirmação de cadastro / recuperação de senha)
   if (_retornoUrl) {
+    const recup = lerMarcaRecuperacao();
     if (_retornoUrl.erro) {
       setEstado('sem_login', { mensagem: 'O link do e-mail é inválido ou expirou. Peça um novo.', motivo: 'sem_login' });
-    } else if (_retornoUrl.access_token && _retornoUrl.refresh_token) {
-      if (_retornoUrl.type === 'recovery') _recuperacao = true;
-      try { await _sb.auth.setSession({ access_token: _retornoUrl.access_token, refresh_token: _retornoUrl.refresh_token }); } catch (e) { /* cai no getSession */ }
+    } else if (_retornoUrl.code) {
+      let r = null;
+      try { r = await _sb.auth.exchangeCodeForSession(_retornoUrl.code); } catch (e) { r = { error: e }; }
+      if (r && !r.error && r.data?.session) {
+        if (r.data.redirectType === 'PASSWORD_RECOVERY' || recup) { _recuperacao = true; _recupTratada = true; }
+      } else {
+        setEstado('sem_login', { motivo: 'sem_login', mensagem: recup
+          ? 'Abra o link de nova senha no MESMO aparelho e navegador em que pediu, ou peça um novo em "Esqueci a senha".'
+          : 'E-mail confirmado. Entre com seu e-mail e senha.' });
+      }
     }
   }
   let session = null;
@@ -1336,7 +1361,7 @@ export async function checarConflitoCnpj(cnpj, idIgnorar = null, { carteira = nu
   const outra = STORE.empresas.find((e) => e.cnpj === c && e._id !== idIgnorar && e._carteira !== destino);
   if (_sb && _me) {
     const d = await rpc('checar_conflito_cnpj', { p_cnpj: c, p_ignorar: idIgnorar, p_carteira: destino }, { escrita: false });
-    if (d && d.conflito) return { conflito: true, mesmaCarteira: d.mesmaCarteira === true, uid: d.uid || null, empresaId: d.empresaId || null };
+    if (d && d.conflito) return { conflito: true, mesmaCarteira: d.mesmaCarteira === true, uid: d.uid || null, empresaId: d.empresaId || null, executivo: d.executivo || (d.uid ? nomeExecutivo(d.uid) : '') };
   }
   if (outra) return { conflito: true, mesmaCarteira: false, uid: outra._carteira, empresaId: outra._id };
   return vazio;
@@ -1489,7 +1514,7 @@ export async function salvarEmpresa(dados, id = null, { carteira = null, ignorar
     const cf = await checarConflitoCnpj(novo.cnpj, id, { carteira: uid });
     if (cf.conflito && cf.mesmaCarteira) throw new ErroCRM('cnpj_duplicado', 'Este CNPJ já está cadastrado nesta carteira.', { empresaId: cf.empresaId });
     if (cf.conflito && !ignorarConflito) {
-      throw new ErroCRM('conflito_cnpj', 'Este CNPJ já está em outra carteira.', { uid: cf.uid, empresaId: cf.empresaId });
+      throw new ErroCRM('conflito_cnpj', 'Este CNPJ já está em outra carteira' + (cf.executivo ? ` (${cf.executivo})` : '') + '.', { uid: cf.uid, empresaId: cf.empresaId, executivo: cf.executivo || '' });
     }
     novo.conflitoCnpj = !!cf.conflito;
   }
@@ -1593,6 +1618,13 @@ const CALCULADOS_OP = ['etapaEm', 'historico', 'comissaoParceiroEstimada', 'comi
   'comissaoSubparceiroMensal', 'comissaoIndicadorEstimada', 'comissaoIndicadorMensal', 'comissaoTotalEstimada', 'comissaoTotalMensal',
   'valorPonderado', 'valorMensalPonderado'];
 
+// Contrato fechado (Ganho): o executivo só altera próxima ação e observações (o banco também trava).
+const LIVRES_GANHO = ['proximaAcao', 'proximaAcaoData', 'observacoes', 'historico', 'etapaEm'];
+function exigirGanhoLivre(base, payload) {
+  if (base.etapa !== 'ganho' || _me.isOwner) return;
+  if (Object.keys(payload).some((k) => !LIVRES_GANHO.includes(k))) throw erroGanho('alterar valores, participantes ou datas de');
+}
+export function podeEditarGanho() { return !!(_me && _me.isOwner); }
 function tituloAuto(o) {
   if (o.titulo) return o.titulo;
   const e = acharEmpresa(o.empresaId);
@@ -1647,6 +1679,7 @@ export async function salvarOportunidade(dados, id = null) {
   op = normOportunidade(op);
   exigirValido(validarOportunidade(op));
   const payload = diferencas(item, op, CAMPOS_OPORTUNIDADE);
+  exigirGanhoLivre(base, payload);
   if (Object.keys(payload).length) await escrever(item._path, 'update', { ...payload, ...carimboEdicao() });
   return id;
 }
@@ -1668,6 +1701,7 @@ export async function mudarEtapa(opId, etapa, extras = {}) {
   op = normOportunidade(op);
   exigirValido(validarOportunidade(op));
   const payload = diferencas(item, op, CAMPOS_OPORTUNIDADE);
+  exigirGanhoLivre(base, payload);
   if (Object.keys(payload).length) await escrever(item._path, 'update', { ...payload, ...carimboEdicao() });
   return opId;
 }
@@ -1805,15 +1839,22 @@ export async function salvarParceiro(dados, id = null) {
     return nid;
   }
   const item = exigir(acharParceiro(id), 'Parceiro');
+  if (!podeEditarParceiro(item)) throw new ErroCRM('sem_permissao', 'Só o gestor ou quem cadastrou este parceiro pode editá-lo.', { motivo: 'parceiro_so_gestor' });
   const mesclado = { ...normParceiro(item), ...entrada };
   const p = normParceiro(mesclado);
   exigirValido(validarParceiro(mesclado));
   checarPai(p, id);
   const payload = diferencas(item, p, CAMPOS_PARCEIRO);
+  if (!_me.isOwner && 'comissaoPct' in payload) throw new ErroCRM('sem_permissao', 'Só o gestor altera a % de comissão de um parceiro.', { motivo: 'comissao_so_gestor', campos: { comissaoPct: 'Só o gestor altera a %.' } });
   if (Object.keys(payload).length) await escrever(item._path, 'update', { ...payload, ...carimboEdicao() });
   return id;
 }
 
+export function podeEditarParceiro(p) {
+  if (!_me || !p || ehAssistente()) return false;
+  return _me.isOwner || (!!p.criadoPor && p.criadoPor === _me.id);
+}
+export function podeAlterarComissaoParceiro() { return !!(_me && _me.isOwner); }
 // Vínculos de um parceiro no STORE: oportunidades em QUALQUER papel, empresas (origem) e subparceiros ligados a ele.
 export function vinculosParceiro(id) {
   return {

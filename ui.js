@@ -359,7 +359,7 @@ function formEmpresa(id = null, ctx = null, { aoSalvar = null } = {}) {
       const r = await D.checarConflitoCnpj(c, id, { carteira: e ? e._carteira : (gestor() ? ($('[data-k=_carteira]', gIdent)?.value || null) : null) });
       if (meu !== seqCnpj || D.normalizarCnpj(iC.value) !== c) return;
       if (r?.conflito && r.mesmaCarteira) avC.textContent = 'Já existe uma empresa com este CNPJ nesta carteira.';
-      else if (r?.conflito) avC.textContent = 'Atenção: este CNPJ já está cadastrado em outra carteira' + (r.uid ? ' (' + nomeExec(r.uid) + ')' : '') + '. O gestor será avisado se você salvar.';
+      else if (r?.conflito) avC.textContent = 'Atenção: este CNPJ já está cadastrado em outra carteira' + ((r.executivo || (r.uid ? nomeExec(r.uid) : '')) ? ' (' + (r.executivo || nomeExec(r.uid)) + ')' : '') + '. O gestor será avisado se você salvar.';
     } catch { /* checagem é só aviso */ }
   }
   iC.addEventListener('blur', () => { checarCnpj(); preencherCnpj(false); });
@@ -780,7 +780,7 @@ function formParceiro(id = null, ctx = null, { aoSalvar = null } = {}) {
       campo({ k: 'nome', l: 'Nome', req: true, max: 100 }, v.nome),
       campo({ k: 'empresa', l: 'Escritório / empresa', max: 120 }, v.empresa),
       campo({ k: 'tipo', l: 'Tipo', t: 'select', req: true, op: D.TIPOS_PARCEIRO }, v.tipo),
-      campo({ k: 'comissaoPct', l: '% comissão padrão', t: 'pct', req: true, dica: 'Sobre o honorário (e sobre o mensal, quando houver).' }, pEdit(v.comissaoPct)))),
+      campo({ k: 'comissaoPct', l: '% comissão padrão', t: 'pct', req: true, dica: (id && !S.demo && !D.podeAlterarComissaoParceiro()) ? 'Só o gestor altera a % depois do cadastro.' : 'Sobre o honorário (e sobre o mensal, quando houver).' }, pEdit(v.comissaoPct)))),
     secao('Contato', 'tel', el('div', { class: 'grid' },
       campo({ k: 'telefone', l: 'Telefone / WhatsApp', t: 'tel', req: true }, v.telefone ? D.fmtTelefone(v.telefone) : ''),
       campo({ k: 'email', l: 'E-mail', t: 'email' }, v.email),
@@ -792,6 +792,7 @@ function formParceiro(id = null, ctx = null, { aoSalvar = null } = {}) {
   const visPai = () => { fPai.hidden = $('[data-k=categoria]', corpo).value !== 'subparceiro'; };
   $('[data-k=categoria]', corpo).addEventListener('change', visPai); visPai();
   const TIT = { parceiro: 'parceiro', subparceiro: 'subparceiro', indicador: 'indicador de negócio' };
+  if (id && !S.demo && !D.podeAlterarComissaoParceiro()) { const iC = corpo.querySelector('[data-k=comissaoPct]'); if (iC) iC.readOnly = true; }
   return modalForm({ titulo: p ? 'Editar ' + TIT[cat0] : 'Novo ' + TIT[cat0], kind: 'parceiro', id, ctx, corpo, aoSalvar,
     onSalvar: async form => {
       const raw = lerRaw(corpo);
@@ -1246,7 +1247,7 @@ function detParceiro(p, c) {
     el('div', { class: 'rs' }, [p.empresa, [p.municipio, p.uf].filter(Boolean).join('/')].filter(Boolean).join(' · ')),
     el('div', { class: 'chips', style: { margin: '10px 0' } }, tagCat(p), p.tipo ? tag(p.tipo) : null,
       catParc(p) === 'subparceiro' && p.parceiroPaiId ? el('span', { class: 'tag' }, 'Ligado a ', lk(nomeParc(p.parceiroPaiId) || '(removido)', () => abrirPainel('parceiro', p.parceiroPaiId))) : null, p.ativo === false ? tag('Inativo', 'bad', true) : tag('Ativo', 'ok', true), tag('Comissão padrão ' + pct(p.comissaoPct))),
-    el('div', { class: 'acts', style: { marginBottom: '16px' } }, btn('Editar', () => formParceiro(p._id), 'pri w', { icone: 'lapis' }),
+    el('div', { class: 'acts', style: { marginBottom: '16px' } }, (S.demo || D.podeEditarParceiro(p)) ? btn('Editar', () => formParceiro(p._id), 'pri w', { icone: 'lapis' }) : null,
       btn('Nova oportunidade', () => formOportunidade(null, catParc(p) === 'parceiro' ? { parceiroId: p._id } : catParc(p) === 'subparceiro' ? { subparceiroId: p._id } : { indicadorId: p._id }), 'w', { icone: 'mais' }),
       p.telefone ? linkExt(D.linkWhatsApp(p.telefone), 'WhatsApp', 'btn') : null,
       podeExclParc() ? btn('Excluir', () => excluir('parceiro', p._id), 'ghost perigo w', { icone: 'lixo' })
