@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>AVM CRM</title>
+<meta name="claude:search" content="CRM web de vendas consultivas para equipes de campo: agenda e registro de visitas, funil de oportunidades em colunas, ficha de empresas por CNPJ com linha do tempo e cadastro de parceiros com comissão. Início com indicadores do mês, pendências priorizadas e mini-funil; relatórios mensais com gráficos de contratos fechados e valor mensal, exportação em CSV. Visual limpo em verde-petróleo com barra lateral no computador e barra inferior no celular.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="./app.css">
+</head>
+<body>
+<div class="app">
+  <aside class="side" id="side" aria-label="Menu principal">
+    <div class="logo">
+      <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M8 22.5 14.2 9h3.6L24 22.5h-3.7l-1.2-2.9h-6.2l-1.2 2.9H8Zm6.1-5.8h3.8L16 12l-1.9 4.7Z" fill="#fff"/></svg>
+      <span>AVM <b>CRM</b></span>
+      <button type="button" class="ibtn side-close" id="sideClose" aria-label="Fechar menu"></button>
+    </div>
+    <button type="button" class="side-search" id="buscaBtn" aria-label="Buscar (Ctrl+K)"><span class="ico-busca"></span><span class="lb">Buscar…</span><kbd>Ctrl K</kbd></button>
+    <nav class="nav" id="nav" aria-label="Seções">
+      <a href="#inicio" data-r="inicio"><span class="ico" data-i="home"></span><span class="lb">Início</span><span class="cnt" hidden></span></a>
+      <a href="#agenda" data-r="agenda"><span class="ico" data-i="cal"></span><span class="lb">Agenda</span></a>
+      <a href="#funil" data-r="funil"><span class="ico" data-i="funil"></span><span class="lb">Funil</span></a>
+      <a href="#empresas" data-r="empresas"><span class="ico" data-i="predio"></span><span class="lb">Empresas</span></a>
+      <a href="#parceiros" data-r="parceiros"><span class="ico" data-i="aperto"></span><span class="lb">Parceiros</span></a>
+      <a href="#relatorios" data-r="relatorios"><span class="ico" data-i="grafico"></span><span class="lb">Relatórios</span></a>
+      <a href="#tarefas" data-r="tarefas" hidden><span class="ico" data-i="check"></span><span class="lb">Tarefas</span><span class="cnt" hidden></span></a>
+      <a href="#listas" data-r="listas" hidden><span class="ico" data-i="doc"></span><span class="lb">Listas</span></a>
+      <a href="#usuarios" data-r="usuarios" hidden><span class="ico" data-i="users"></span><span class="lb">Usuários</span><span class="cnt" hidden></span></a>
+    </nav>
+    <div class="side-foot">
+      <div class="execbox" id="execBox" hidden>
+        <label for="execSel">Visualizando</label>
+        <div class="execrow">
+          <select id="execSel" aria-label="Executivo" hidden></select>
+          <button id="renBtn" class="ibtn w" type="button" aria-label="Renomear carteira" title="Renomear carteira" hidden></button>
+        </div>
+        <button id="novaCartBtn" class="btn plain side-link w" type="button" hidden>+ Nova carteira (sem login)</button>
+      </div>
+      <div class="user">
+        <span class="avatar" id="avatar" aria-hidden="true">·</span>
+        <span class="user-txt">
+          <span id="meBtn" class="me" hidden></span>
+          <span id="status" class="status" data-e="conectando" role="status"><i></i><span id="statusTxt">Conectando…</span></span>
+        </span>
+        <button type="button" class="ibtn" id="userBtn" aria-label="Menu do usuário" aria-haspopup="menu"></button>
+      </div>
+    </div>
+  </aside>
+  <div class="side-veu" id="sideVeu" hidden></div>
+  <header class="mtop">
+    <button type="button" class="ibtn" id="menuBtn" aria-label="Abrir menu"></button>
+    <span class="logo-m">AVM <b>CRM</b></span>
+    <button type="button" class="ibtn" id="buscaBtnM" aria-label="Buscar"></button>
+  </header>
+  <div class="content">
+    <div id="demoBar" class="demobar" hidden></div>
+    <div id="banner" class="banner" role="status"></div>
+    <main id="main">
+      <div class="load"><div class="spin"></div><p id="bootMsg">Conectando…</p></div>
+    </main>
+  </div>
+</div>
+<div id="veuPainel" class="veu-painel" hidden></div>
+<aside id="painel" class="painel" hidden aria-label="Detalhe"></aside>
+<nav class="bottom" id="bottom" aria-label="Seções">
+  <a href="#inicio" data-r="inicio"><span class="ico" data-i="home"></span><span class="lb">Início</span><span class="cnt" hidden></span></a>
+  <a href="#agenda" data-r="agenda"><span class="ico" data-i="cal"></span><span class="lb">Agenda</span></a>
+  <span class="fab-gap" aria-hidden="true"></span>
+  <a href="#funil" data-r="funil"><span class="ico" data-i="funil"></span><span class="lb">Funil</span></a>
+  <a href="#empresas" data-r="empresas"><span class="ico" data-i="predio"></span><span class="lb">Empresas</span></a>
+</nav>
+<button id="novoBtn" class="btn pri novo w" type="button" aria-haspopup="menu" aria-label="Novo" hidden><span class="ico" data-i="mais"></span><span class="lb">Novo</span></button>
+<div id="modais"></div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script type="module" src="./ui.js"></script>
+</body>
+</html>

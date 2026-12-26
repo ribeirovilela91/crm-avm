@@ -1,0 +1,2180 @@
+// data.js — CRM AVM (Fase 2: Supabase) — camada de dados (BACK-END)
+// ES module, JS puro, sem DOM. Mesma API pública da Fase 1 (mesmos nomes, formatos do STORE e codes de ErroCRM),
+// agora sobre Supabase (Postgres + Auth e-mail/senha + RLS + Realtime). A tela (ui.js, ui-kit.js, relatorios.js)
+// continua lendo STORE e chamando as mesmas funções.
+//
+// Carregamento: supabase-js v2 (versão fixa) vem de cdn.jsdelivr.net por import() dinâmico dentro de init();
+// config.js (mesma pasta) exporta SUPABASE_URL e SUPABASE_ANON_KEY (chave pública "anon"/"publishable").
+// NUNCA colocar a chave service_role no front.
+//
+// ------------------------------------------------------------------ CONTRATO NOVO PARA A TELA (Fase 2)
+// estado().estado ganha:  "sem_login"       -> mostrar tela de login/cadastro/esqueci a senha
+//                         "redefinir_senha" -> usuário veio do link do e-mail: mostrar "Nova senha" e chamar redefinirSenha()
+//                         "sem_acesso"      -> com estado().motivo = "aguardando_aprovacao" | "inativo" | "config_ausente" |
+//                                              "sem_perfil"; mostrar estado().mensagem (texto pronto em pt-BR)
+// estado().motivo (string) e estado().sessao (= sessao()) são novos.
+// Autenticação:  entrar(email, senha) · sair() · cadastrar(email, senha, nome) (ou cadastrar({email, senha, nome}))
+//                recuperarSenha(email) · redefinirSenha(novaSenha) · sessao() · alterarMeuNome(nome)
+// Usuários (gestor): listarUsuarios() · aprovarUsuario(id, papel) · definirPapel(id, papel) · desativarUsuario(id, ativo=false)
+//                    STORE.usuarios (gestor/assistente; ao vivo)
+// CNPJ:          consultarCnpj(cnpj, { empresaId }) — BrasilAPI -> Minha Receita; com empresaId grava na empresa.
+//                Empresa nova é consultada sozinha logo após salvar (config CONSULTAR_CNPJ_AO_SALVAR, padrão true).
+//                consultarPendentes({ limite }) preenche em sequência as empresas com cnpjStatus "pendente".
+// Listas:        municipiosDaLista(listaId) · buscarNaLista(listaId, filtros, {pagina, porPagina}) ·
+//                indicadoresListaServidor(listaId) · reativarDaLista(listaId, cnpjs). carregarMunicipio continua igual.
+// Outros:        ressincronizar() relê tudo do servidor (também automático a cada 5 min, ao voltar a conexão e
+//                quando a aba volta a ficar visível).
+// Simplest UI: após entrar() / sair() / redefinirSenha() pode-se só chamar location.reload(); data.js também
+// recarrega sozinho e avisa por onStatus/onChange.
+//
+// DECISÕES (Fase 2):
+// - Caminhos "virtuais" da Fase 1 continuam em item._path (ex.: carteiras/{uid}/empresas/{id}) e são traduzidos para
+//   tabela + id + carteira_id. carteiras.id = id do usuário (auth.uid) para carteiras com login; gerenciadas = uuid.
+// - O índice cnpjs/ deixou de existir: o banco tem UNIQUE (carteira_id, cnpj) e um "dono oficial" por CNPJ
+//   (UNIQUE cnpj WHERE NOT conflito_cnpj). checarConflitoCnpj usa a RPC checar_conflito_cnpj.
+// - Carimbos (criado*/atualizado*) e o histórico de etapa são garantidos por gatilhos no banco; o front ainda os
+//   calcula para a prévia local, mas eles não são enviados (exceto historico/etapaEm da oportunidade).
+// - Erro de RLS (42501) vira ErroCRM('sem_permissao', ..., {motivo}) e NÃO muda o estado para somente_leitura.
+// - Transferir, distribuir/descartar da lista e aprovar usuário são RPC transacionais no banco.
+// - Realtime: eventos INSERT/UPDATE/DELETE de cada tabela (a RLS filtra). Um registro que deixa de ser visível
+//   (ex.: transferido para outra carteira) só some na próxima ressincronização (automática, ver acima).
+
+// ============================================================ constantes
+export const ETAPAS = [
+  { id: 'prospeccao', nome: 'Prospecção / Indicação', ordem: 1, prob: 5, diasParado: 15, aberta: true },
+  { id: 'visita_agendada', nome: 'Visita agendada', ordem: 2, prob: 10, diasParado: 7, aberta: true },
+  { id: 'visita_realizada', nome: 'Visita realizada / Diagnóstico', ordem: 3, prob: 20, diasParado: 7, aberta: true },
+  { id: 'levantamento', nome: 'Levantamento de créditos', ordem: 4, prob: 35, diasParado: 15, aberta: true },
+  { id: 'proposta', nome: 'Proposta enviada', ordem: 5, prob: 50, diasParado: 10, aberta: true },
+  { id: 'negociacao', nome: 'Negociação', ordem: 6, prob: 70, diasParado: 10, aberta: true },
+  { id: 'contrato', nome: 'Contrato em assinatura', ordem: 7, prob: 90, diasParado: 10, aberta: true },
+  { id: 'ganho', nome: 'Fechado – ganho', ordem: 8, prob: 100, diasParado: null, aberta: false },
+  { id: 'perdido', nome: 'Perdido', ordem: 9, prob: 0, diasParado: null, aberta: false },
+];
+export const ETAPA_POR_ID = Object.fromEntries(ETAPAS.map((e) => [e.id, e]));
+export const TESES = ['PIS/COFINS', 'INSS/Previdenciário', 'IRPJ/CSLL', 'ICMS', 'ICMS-ST', 'Revisão geral', 'Planejamento', 'Outro'];
+export const MOTIVOS_PERDA = ['Sem crédito relevante', 'Simples/MEI ou regime inadequado', 'Já atendido por concorrente',
+  'Preço/honorário', 'Contador do cliente barrou', 'Receio de fiscalização/risco', 'Sem retorno', 'Sem decisor/timing',
+  'Documentos não enviados', 'Outro'];
+export const TIPOS_VISITA = ['Presencial', 'Online', 'Telefone'];
+export const STATUS_VISITA = ['Agendada', 'Realizada', 'Cancelada', 'Reagendada'];
+export const TIPOS_PARCEIRO = ['Contador', 'Escritório contábil', 'Representante', 'Advogado', 'Indicador', 'Outro'];
+export const SEGMENTOS = ['Agronegócio', 'Posto de combustível', 'Supermercado', 'Indústria', 'Comércio', 'Serviços',
+  'Transporte', 'Saúde', 'Órgão público', 'Outro'];
+export const REGIMES = ['Lucro Real', 'Lucro Presumido', 'Lucro Arbitrado', 'Imune/Isenta', 'Simples Nacional', 'MEI', 'Desconhecido'];
+export const UFS = ['AC', 'AL', 'AP', 'AM', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MT', 'MS', 'MG', 'PA', 'PB', 'PR', 'PE', 'PI', 'RJ', 'RN', 'RS', 'RO', 'RR', 'SC', 'SP', 'SE', 'TO'];
+export const CATEGORIAS_PARCEIRO = [
+  { id: 'parceiro', nome: 'Parceiro' },
+  { id: 'subparceiro', nome: 'Subparceiro' },
+  { id: 'indicador', nome: 'Indicador de negócio' },
+];
+export const CATEGORIA_PARCEIRO_POR_ID = Object.fromEntries(CATEGORIAS_PARCEIRO.map((c) => [c.id, c]));
+// papel na oportunidade: campo do id, campo da %, categoria esperada
+export const PAPEIS_OPORTUNIDADE = [
+  { papel: 'parceiro', campoId: 'parceiroId', campoPct: 'comissaoParceiroPct', categoria: 'parceiro', nome: 'Parceiro' },
+  { papel: 'subparceiro', campoId: 'subparceiroId', campoPct: 'comissaoSubparceiroPct', categoria: 'subparceiro', nome: 'Subparceiro' },
+  { papel: 'indicador', campoId: 'indicadorId', campoPct: 'comissaoIndicadorPct', categoria: 'indicador', nome: 'Indicador de negócio' },
+];
+export const TIPOS_CARTEIRA_GERENCIADA = [
+  { id: 'executivo', nome: 'Executivo' },
+  { id: 'parceiro-executivo', nome: 'Parceiro-executivo' },
+];
+export const PAPEIS_USUARIO = ['gestor', 'assistente', 'executivo'];
+export const HONORARIO_PCT_PADRAO = 30;
+export const COMISSAO_PCT_PADRAO = 10;
+export const MAX_CONTATOS = 5, MAX_HISTORICO = 50;
+
+const CNPJ_STATUS = ['pendente', 'consultado', 'erro', 'invalido', 'nao_encontrado'];
+
+// ============================================================ erros
+export class ErroCRM extends Error {
+  constructor(code, mensagem, extra = {}) {
+    super(mensagem || code);
+    this.name = 'ErroCRM';
+    this.code = code;
+    this.extra = extra || {};
+  }
+}
+
+// ============================================================ utilitários puros
+export function round2(n) {
+  const x = Number(n);
+  if (!Number.isFinite(x)) return 0;
+  return Math.round(x * 100) / 100;
+}
+const pad2 = (n) => String(n).padStart(2, '0');
+export function hojeISO(d = new Date()) {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+const RE_DIA = /^\d{4}-\d{2}-\d{2}$/;
+const RE_HORA = /^([01]\d|2[0-3]):[0-5]\d$/;
+function diaValido(s) {
+  if (!RE_DIA.test(s)) return false;
+  const [y, m, d] = s.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+export function isoParaDia(iso) {
+  if (!iso) return '';
+  if (typeof iso === 'string' && RE_DIA.test(iso)) return iso;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : hojeISO(d);
+}
+export function somarDias(diaISO, n) {
+  if (!diaISO || !RE_DIA.test(diaISO)) return '';
+  const [y, m, d] = diaISO.split('-').map(Number);
+  return hojeISO(new Date(y, m - 1, d + Number(n || 0), 12));
+}
+export function diasEntre(a, b) {
+  if (!a || !b || !RE_DIA.test(a) || !RE_DIA.test(b)) return 0;
+  const [y1, m1, d1] = a.split('-').map(Number);
+  const [y2, m2, d2] = b.split('-').map(Number);
+  return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000);
+}
+export function fmtBRL(n) {
+  if (n === null || n === undefined || n === '' || typeof n === 'boolean') return '—';
+  const x = Number(n);
+  if (!Number.isFinite(x)) return '—';
+  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(x).replace(/\u00a0/g, ' ');
+}
+export function fmtPct(n) {
+  const x = Number(n);
+  if (n === null || n === undefined || n === '' || !Number.isFinite(x)) return '—';
+  return x.toLocaleString('pt-BR', { maximumFractionDigits: 2 }) + '%';
+}
+export function fmtData(dia) {
+  if (!dia || typeof dia !== 'string') return '';
+  const d = RE_DIA.test(dia) ? dia : isoParaDia(dia);
+  if (!d) return '';
+  const [y, m, dd] = d.split('-');
+  return `${dd}/${m}/${y}`;
+}
+export function normalizarCnpj(s) {
+  return String(s ?? '').replace(/\D/g, '');
+}
+export function fmtCnpj(c) {
+  const d = normalizarCnpj(c);
+  if (d.length !== 14) return d;
+  return `${d.slice(0, 2)}.${d.slice(2, 5)}.${d.slice(5, 8)}/${d.slice(8, 12)}-${d.slice(12)}`;
+}
+export function fmtTelefone(t) {
+  let d = String(t ?? '').replace(/\D/g, '');
+  if (!d) return '';
+  let pre = '';
+  if ((d.length === 12 || d.length === 13) && d.startsWith('55')) { pre = '+55 '; d = d.slice(2); }
+  if (d.length === 11) return `${pre}(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
+  if (d.length === 10) return `${pre}(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
+  if (d.length === 9) return `${d.slice(0, 5)}-${d.slice(5)}`;
+  if (d.length === 8) return `${d.slice(0, 4)}-${d.slice(4)}`;
+  return pre + d;
+}
+export function parseNumero(s) {
+  if (typeof s === 'number') return Number.isFinite(s) ? s : 0;
+  if (s === null || s === undefined) return 0;
+  let t = String(s).trim().replace(/[^\d,.\-]/g, '');
+  if (!t) return 0;
+  const neg = t.startsWith('-');
+  t = t.replace(/-/g, '');
+  if (t.includes(',')) {
+    t = t.replace(/\./g, '').replace(',', '.').replace(/,/g, '');
+  } else {
+    const partes = t.split('.');
+    if (partes.length > 2) t = partes.join('');
+    else if (partes.length === 2 && partes[1].length === 3 && partes[0] !== '0' && partes[0] !== '') t = partes.join(''); // "1.234" pt-BR
+  }
+  const x = Number(t);
+  if (!Number.isFinite(x)) return 0;
+  return neg ? -x : x;
+}
+export function validarCnpj(s) {
+  const d = normalizarCnpj(s);
+  if (d.length !== 14 || /^(\d)\1{13}$/.test(d)) return false;
+  const dv = (base, pesos) => {
+    let soma = 0;
+    for (let i = 0; i < pesos.length; i++) soma += Number(base[i]) * pesos[i];
+    const r = soma % 11;
+    return r < 2 ? 0 : 11 - r;
+  };
+  const p1 = [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
+  const p2 = [6, ...p1];
+  const d1 = dv(d.slice(0, 12), p1);
+  const d2 = dv(d.slice(0, 12) + d1, p2);
+  return d.slice(12) === `${d1}${d2}`;
+}
+export function nomeEmpresa(e) {
+  if (!e) return '';
+  return e.nomeFantasia || e.razaoSocial || ('CNPJ ' + fmtCnpj(e.cnpj || ''));
+}
+export function linksCnpj(cnpj) {
+  return {
+    minhaReceita: 'https://minhareceita.org/' + normalizarCnpj(cnpj),
+    receita: 'https://solucoes.receita.fazenda.gov.br/Servicos/cnpjreva/Cnpjreva_Solicitacao.aspx',
+  };
+}
+export function linkWhatsApp(tel) {
+  const d = String(tel ?? '').replace(/\D/g, '');
+  if (!d) return '';
+  if (d.startsWith('55') && (d.length === 12 || d.length === 13)) return 'https://wa.me/' + d;
+  return 'https://wa.me/55' + d;
+}
+export function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// ------------------------------------------------------------ cálculo
+const num0 = (v) => { const x = typeof v === 'number' ? v : parseNumero(v); return Number.isFinite(x) ? x : 0; };
+export function calcularEstimativas(op) {
+  const o = op || {};
+  const credito = num0(o.creditoEstimado);
+  const pct = num0(o.honorarioPct);
+  const mensal = num0(o.valorMensal);
+  const comPct = num0(o.comissaoParceiroPct);
+  const subPct = num0(o.comissaoSubparceiroPct);
+  const indPct = num0(o.comissaoIndicadorPct);
+  let prob;
+  if (o.etapa === 'ganho') prob = 100;
+  else if (o.etapa === 'perdido') prob = 0;
+  else if (o.probabilidade === null || o.probabilidade === undefined || o.probabilidade === '') prob = ETAPA_POR_ID[o.etapa]?.prob ?? 0;
+  else prob = num0(o.probabilidade);
+  const honorarioEstimado = o.honorarioManual ? round2(num0(o.honorarioEstimado)) : round2(credito * pct / 100);
+  return {
+    honorarioEstimado,
+    comissaoParceiroEstimada: round2(honorarioEstimado * comPct / 100),
+    comissaoParceiroMensal: round2(mensal * comPct / 100),
+    comissaoSubparceiroEstimada: round2(honorarioEstimado * subPct / 100),
+    comissaoSubparceiroMensal: round2(mensal * subPct / 100),
+    comissaoIndicadorEstimada: round2(honorarioEstimado * indPct / 100),
+    comissaoIndicadorMensal: round2(mensal * indPct / 100),
+    comissaoTotalEstimada: round2(round2(honorarioEstimado * comPct / 100) + round2(honorarioEstimado * subPct / 100) + round2(honorarioEstimado * indPct / 100)),
+    comissaoTotalMensal: round2(round2(mensal * comPct / 100) + round2(mensal * subPct / 100) + round2(mensal * indPct / 100)),
+    valorPonderado: round2(honorarioEstimado * prob / 100),
+    valorMensalPonderado: round2(mensal * prob / 100),
+  };
+}
+
+// ============================================================ normalização (privado)
+const str = (v, max) => {
+  const s = (v === null || v === undefined) ? '' : String(v).trim();
+  return max ? s.slice(0, max) : s;
+};
+const digitos = (v, max) => String(v ?? '').replace(/\D/g, '').slice(0, max || undefined);
+const numOuNull = (v) => {
+  if (v === null || v === undefined || v === '') return null;
+  const x = Number(v);
+  return Number.isFinite(x) ? x : null;
+};
+const numero = (v) => (v === null || v === undefined || v === '') ? 0 : parseNumero(v);
+const idOuNull = (v) => { const s = str(v); return s ? s : null; };
+
+function contatosNorm(lista) {
+  if (!Array.isArray(lista)) return [];
+  return lista.map((c) => ({
+    nome: str(c?.nome, 80), cargo: str(c?.cargo, 60), telefone: digitos(c?.telefone, 13), email: str(c?.email, 120).toLowerCase(),
+  })).filter((c) => c.nome || c.cargo || c.telefone || c.email);
+}
+
+const CAMPOS_EMPRESA = ['cnpj', 'cnpjStatus', 'cnpjErro', 'cnpjFonte', 'cnpjConsultadoEm', 'razaoSocial', 'nomeFantasia',
+  'situacao', 'cnae', 'cnaeDescricao', 'porte', 'naturezaJuridica', 'municipio', 'uf', 'telefone', 'email', 'regimeTributario',
+  'anoRegime', 'regimeEcf', 'anoEcf', 'simples', 'mei', 'socios', 'segmento', 'contatos', 'parceiroOrigemId', 'dataIndicacao',
+  'observacoes', 'conflitoCnpj', 'matrizFilial', 'origemListaId', 'origemListaNome'];
+function normEmpresa(e) {
+  e = e || {};
+  return {
+    cnpj: normalizarCnpj(e.cnpj),
+    cnpjStatus: CNPJ_STATUS.includes(e.cnpjStatus) ? e.cnpjStatus : 'pendente',
+    cnpjErro: str(e.cnpjErro, 300),
+    cnpjFonte: str(e.cnpjFonte),
+    cnpjConsultadoEm: str(e.cnpjConsultadoEm),
+    razaoSocial: str(e.razaoSocial, 150),
+    nomeFantasia: str(e.nomeFantasia, 150),
+    situacao: str(e.situacao),
+    cnae: str(e.cnae),
+    cnaeDescricao: str(e.cnaeDescricao),
+    porte: str(e.porte),
+    naturezaJuridica: str(e.naturezaJuridica),
+    municipio: str(e.municipio, 80),
+    uf: str(e.uf).toUpperCase(),
+    telefone: digitos(e.telefone, 13),
+    email: str(e.email, 120).toLowerCase(),
+    regimeTributario: str(e.regimeTributario),
+    anoRegime: numOuNull(e.anoRegime),
+    regimeEcf: str(e.regimeEcf),
+    anoEcf: numOuNull(e.anoEcf),
+    simples: e.simples === true,
+    mei: e.mei === true,
+    socios: Array.isArray(e.socios) ? e.socios.map((s) => str(s)).filter(Boolean).slice(0, 30) : [],
+    segmento: str(e.segmento),
+    contatos: contatosNorm(e.contatos),
+    parceiroOrigemId: idOuNull(e.parceiroOrigemId),
+    dataIndicacao: str(e.dataIndicacao),
+    observacoes: str(e.observacoes, 2000),
+    conflitoCnpj: e.conflitoCnpj === true,
+    matrizFilial: str(e.matrizFilial, 10),
+    origemListaId: idOuNull(e.origemListaId),
+    origemListaNome: str(e.origemListaNome, 120),
+  };
+}
+
+const CAMPOS_OPORTUNIDADE = ['empresaId', 'titulo', 'tese', 'etapa', 'etapaEm', 'parceiroId', 'comissaoParceiroPct',
+  'subparceiroId', 'comissaoSubparceiroPct', 'indicadorId', 'comissaoIndicadorPct', 'comissaoSubparceiroEstimada',
+  'comissaoSubparceiroMensal', 'comissaoIndicadorEstimada', 'comissaoIndicadorMensal', 'comissaoTotalEstimada', 'comissaoTotalMensal',
+  'creditoEstimado', 'honorarioPct', 'honorarioManual', 'honorarioEstimado', 'valorMensal', 'comissaoParceiroEstimada',
+  'comissaoParceiroMensal', 'probabilidade', 'valorPonderado', 'valorMensalPonderado', 'previsaoFechamento', 'propostaLink',
+  'propostaValor', 'dataFechamento', 'dataPerda', 'motivoPerda', 'motivoPerdaTexto', 'proximaAcao', 'proximaAcaoData',
+  'historico', 'observacoes'];
+function normOportunidade(o) {
+  o = o || {};
+  const r = {
+    empresaId: str(o.empresaId),
+    titulo: str(o.titulo, 120),
+    tese: str(o.tese),
+    etapa: str(o.etapa) || 'prospeccao',
+    etapaEm: str(o.etapaEm),
+    parceiroId: idOuNull(o.parceiroId),
+    comissaoParceiroPct: numero(o.comissaoParceiroPct),
+    subparceiroId: idOuNull(o.subparceiroId),
+    comissaoSubparceiroPct: numero(o.comissaoSubparceiroPct),
+    indicadorId: idOuNull(o.indicadorId),
+    comissaoIndicadorPct: numero(o.comissaoIndicadorPct),
+    creditoEstimado: round2(numero(o.creditoEstimado)),
+    honorarioPct: (o.honorarioPct === undefined) ? HONORARIO_PCT_PADRAO : numero(o.honorarioPct),
+    honorarioManual: o.honorarioManual === true,
+    honorarioEstimado: round2(numero(o.honorarioEstimado)),
+    valorMensal: round2(numero(o.valorMensal)),
+    probabilidade: (o.probabilidade === null || o.probabilidade === undefined || o.probabilidade === '')
+      ? (ETAPA_POR_ID[str(o.etapa) || 'prospeccao']?.prob ?? 0) : numero(o.probabilidade),
+    previsaoFechamento: str(o.previsaoFechamento),
+    propostaLink: str(o.propostaLink, 500),
+    propostaValor: round2(numero(o.propostaValor)),
+    dataFechamento: str(o.dataFechamento),
+    dataPerda: str(o.dataPerda),
+    motivoPerda: str(o.motivoPerda),
+    motivoPerdaTexto: str(o.motivoPerdaTexto, 300),
+    proximaAcao: str(o.proximaAcao, 200),
+    proximaAcaoData: str(o.proximaAcaoData),
+    historico: Array.isArray(o.historico)
+      ? o.historico.filter((h) => h && h.etapa).map((h) => ({ em: str(h.em), etapa: str(h.etapa), por: str(h.por) })).slice(-MAX_HISTORICO)
+      : [],
+    observacoes: str(o.observacoes, 2000),
+  };
+  if (r.etapa === 'ganho') r.probabilidade = 100;
+  if (r.etapa === 'perdido') r.probabilidade = 0;
+  return Object.assign(r, calcularEstimativas(r));
+}
+
+const CAMPOS_VISITA = ['empresaId', 'oportunidadeId', 'data', 'hora', 'tipo', 'status', 'objetivo', 'local', 'resultado',
+  'proximoPasso', 'proximoPassoData', 'motivoCancelamento', 'reagendadaPara'];
+function normVisita(v) {
+  v = v || {};
+  return {
+    empresaId: str(v.empresaId),
+    oportunidadeId: idOuNull(v.oportunidadeId),
+    data: str(v.data),
+    hora: str(v.hora),
+    tipo: str(v.tipo) || 'Presencial',
+    status: str(v.status) || 'Agendada',
+    objetivo: str(v.objetivo, 300),
+    local: str(v.local, 200),
+    resultado: str(v.resultado, 1000),
+    proximoPasso: str(v.proximoPasso, 200),
+    proximoPassoData: str(v.proximoPassoData),
+    motivoCancelamento: str(v.motivoCancelamento, 200),
+    reagendadaPara: idOuNull(v.reagendadaPara),
+  };
+}
+
+const CAMPOS_PARCEIRO = ['nome', 'categoria', 'parceiroPaiId', 'empresa', 'tipo', 'municipio', 'uf', 'telefone', 'email',
+  'comissaoPct', 'ativo', 'observacoes'];
+export function categoriaParceiro(p) { return CATEGORIA_PARCEIRO_POR_ID[p?.categoria] ? p.categoria : 'parceiro'; }
+function normParceiro(p) {
+  p = p || {};
+  const categoria = categoriaParceiro(p);
+  return {
+    nome: str(p.nome, 100),
+    categoria,
+    parceiroPaiId: categoria === 'subparceiro' ? idOuNull(p.parceiroPaiId) : null,
+    empresa: str(p.empresa, 120),
+    tipo: str(p.tipo),
+    municipio: str(p.municipio, 80),
+    uf: str(p.uf).toUpperCase(),
+    telefone: digitos(p.telefone, 13),
+    email: str(p.email, 120).toLowerCase(),
+    comissaoPct: (p.comissaoPct === undefined || p.comissaoPct === null || p.comissaoPct === '') ? COMISSAO_PCT_PADRAO : numero(p.comissaoPct),
+    ativo: p.ativo !== false,
+    observacoes: str(p.observacoes, 1000),
+  };
+}
+
+// ============================================================ validação (exportada)
+const resultado = (erros) => ({ ok: Object.keys(erros).length === 0, erros });
+const emailOk = (s) => !s || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
+const pctOk = (n) => Number.isFinite(n) && n >= 0 && n <= 100;
+const linkOk = (s) => !s || /^https?:\/\/\S+$/i.test(s);
+
+export function validarEmpresa(e) {
+  const brutoContatos = Array.isArray(e?.contatos) ? e.contatos : [];
+  const x = normEmpresa(e);
+  const erros = {};
+  if (!x.cnpj) erros.cnpj = 'Informe o CNPJ.';
+  else if (!validarCnpj(x.cnpj)) erros.cnpj = 'CNPJ inválido (confira os dígitos).';
+  if (!x.razaoSocial && !x.nomeFantasia) {
+    erros.razaoSocial = 'Informe a razão social ou o nome fantasia.';
+    erros.nomeFantasia = 'Informe a razão social ou o nome fantasia.';
+  }
+  if (x.uf && !UFS.includes(x.uf)) erros.uf = 'UF inválida.';
+  if (x.regimeTributario && !REGIMES.includes(x.regimeTributario)) erros.regimeTributario = 'Regime inválido.';
+  if (x.segmento && !SEGMENTOS.includes(x.segmento)) erros.segmento = 'Segmento inválido.';
+  if (!emailOk(x.email)) erros.email = 'E-mail inválido.';
+  if (x.dataIndicacao && !diaValido(x.dataIndicacao)) erros.dataIndicacao = 'Data inválida.';
+  if (x.contatos.length > MAX_CONTATOS) erros.contatos = `No máximo ${MAX_CONTATOS} contatos.`;
+  // índice dos contatos conforme o formulário (linhas vazias descartadas não contam erro)
+  brutoContatos.forEach((c, i) => {
+    const n = contatosNorm([c])[0];
+    if (!n) return;
+    if (!n.nome) erros[`contatos.${i}.nome`] = 'Informe o nome do contato.';
+    if (!emailOk(n.email)) erros[`contatos.${i}.email`] = 'E-mail inválido.';
+  });
+  return resultado(erros);
+}
+
+function regraOrdem5(o) {
+  return (o.creditoEstimado > 0 && o.honorarioPct > 0) || o.valorMensal > 0 || (o.honorarioManual && o.honorarioEstimado > 0);
+}
+export function validarOportunidade(op) {
+  const o = normOportunidade(op);
+  const erros = {};
+  if (!o.empresaId) erros.empresaId = 'Escolha a empresa.';
+  if (!TESES.includes(o.tese)) erros.tese = 'Escolha a tese.';
+  const et = ETAPA_POR_ID[o.etapa];
+  if (!et) erros.etapa = 'Etapa inválida.';
+  for (const pp of PAPEIS_OPORTUNIDADE) if (!pctOk(o[pp.campoPct])) erros[pp.campoPct] = 'Percentual entre 0 e 100.';
+  if (!pctOk(o.honorarioPct)) erros.honorarioPct = 'Percentual entre 0 e 100.';
+  if (!pctOk(o.probabilidade)) erros.probabilidade = 'Probabilidade entre 0 e 100.';
+  for (const c of ['creditoEstimado', 'valorMensal', 'propostaValor', 'honorarioEstimado']) {
+    if (!(o[c] >= 0)) erros[c] = 'Valor não pode ser negativo.';
+  }
+  for (const c of ['previsaoFechamento', 'dataFechamento', 'dataPerda', 'proximaAcaoData']) {
+    if (o[c] && !diaValido(o[c])) erros[c] = 'Data inválida.';
+  }
+  if (!linkOk(o.propostaLink)) erros.propostaLink = 'O link deve começar com http:// ou https://';
+  if (o.proximaAcao && !o.proximaAcaoData) erros.proximaAcaoData = 'Informe a data da próxima ação.';
+  if (et && et.ordem >= 5 && o.etapa !== 'perdido') {
+    if (!regraOrdem5(o)) {
+      const m = 'Informe crédito estimado e % de honorário, ou valor mensal.';
+      erros.creditoEstimado = erros.creditoEstimado || m;
+      erros.honorarioPct = erros.honorarioPct || m;
+      erros.valorMensal = erros.valorMensal || m;
+    }
+    if (!o.previsaoFechamento) erros.previsaoFechamento = 'Informe a previsão de fechamento.';
+  }
+  if (o.etapa === 'ganho') {
+    if (!o.dataFechamento) erros.dataFechamento = 'Informe a data de fechamento.';
+    if (!(o.honorarioEstimado > 0 || o.valorMensal > 0)) {
+      erros.honorarioEstimado = erros.honorarioEstimado || 'Informe o honorário ou o valor mensal fechado.';
+      erros.valorMensal = erros.valorMensal || 'Informe o honorário ou o valor mensal fechado.';
+    }
+  }
+  if (o.etapa === 'perdido') {
+    if (!MOTIVOS_PERDA.includes(o.motivoPerda)) erros.motivoPerda = 'Escolha o motivo da perda.';
+    if (o.motivoPerda === 'Outro' && !o.motivoPerdaTexto) erros.motivoPerdaTexto = 'Descreva o motivo.';
+    if (!o.dataPerda) erros.dataPerda = 'Informe a data da perda.';
+  }
+  return resultado(erros);
+}
+
+export function validarVisita(vv) {
+  const v = normVisita(vv);
+  const erros = {};
+  if (!v.empresaId) erros.empresaId = 'Escolha a empresa.';
+  if (!v.data) erros.data = 'Informe a data.';
+  else if (!diaValido(v.data)) erros.data = 'Data inválida.';
+  if (v.hora && !RE_HORA.test(v.hora)) erros.hora = 'Hora inválida (HH:MM).';
+  if (!TIPOS_VISITA.includes(v.tipo)) erros.tipo = 'Tipo inválido.';
+  if (!STATUS_VISITA.includes(v.status)) erros.status = 'Status inválido.';
+  if (v.status === 'Realizada') {
+    if (!v.resultado) erros.resultado = 'Descreva o resultado da visita.';
+    if (!v.proximoPasso) erros.proximoPasso = 'Informe o próximo passo.';
+    if (!v.proximoPassoData) erros.proximoPassoData = 'Informe a data do próximo passo.';
+  }
+  if (v.proximoPassoData && !diaValido(v.proximoPassoData)) erros.proximoPassoData = 'Data inválida.';
+  return resultado(erros);
+}
+
+export function validarParceiro(pp) {
+  const p = normParceiro(pp);
+  const erros = {};
+  if (!p.nome) erros.nome = 'Informe o nome.';
+  if (!TIPOS_PARCEIRO.includes(p.tipo)) erros.tipo = 'Escolha o tipo.';
+  if (pp && pp.categoria !== undefined && pp.categoria !== null && pp.categoria !== '' && !CATEGORIA_PARCEIRO_POR_ID[pp.categoria]) erros.categoria = 'Categoria inválida.';
+  if (!p.telefone) erros.telefone = 'Informe o telefone.';
+  if (!pctOk(p.comissaoPct)) erros.comissaoPct = 'Percentual entre 0 e 100.';
+  if (p.uf && !UFS.includes(p.uf)) erros.uf = 'UF inválida.';
+  if (!emailOk(p.email)) erros.email = 'E-mail inválido.';
+  return resultado(erros);
+}
+
+function exigirValido(r) {
+  if (!r.ok) throw new ErroCRM('validacao', 'Confira os campos destacados.', { campos: r.erros });
+}
+
+// ============================================================ configuração / cliente
+const SUPABASE_JS_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.121.0/+esm';
+const FONTES_CNPJ = [
+  ['brasilapi', (c) => `https://brasilapi.com.br/api/cnpj/v1/${c}`],
+  ['minhareceita', (c) => `https://minhareceita.org/${c}`],
+];
+let CONFIG = { SUPABASE_URL: '', SUPABASE_ANON_KEY: '', SITE_URL: '', CONSULTAR_CNPJ_AO_SALVAR: true };
+
+// Links de confirmação/recuperação (fluxo "implicit") chegam com #access_token=...&type=... — capturados ANTES da
+// tela ler o hash (ui.js importa este módulo antes de rotear) e tirados da barra de endereço.
+const _retornoUrl = (() => {
+  try {
+    const loc = globalThis.location;
+    if (!loc || typeof loc.hash !== 'string') return null;
+    const h = loc.hash.replace(/^#/, '');
+    if (!/(^|&)(access_token|error_description|error_code)=/.test(h)) return null;
+    const p = new URLSearchParams(h);
+    const r = { access_token: p.get('access_token') || '', refresh_token: p.get('refresh_token') || '', type: p.get('type') || '',
+      erro: p.get('error_description') || p.get('error_code') || '' };
+    try { globalThis.history?.replaceState?.(null, '', loc.pathname + loc.search); } catch (e) { /* ok */ }
+    return r;
+  } catch (e) { return null; }
+})();
+
+async function criarCliente() {
+  try { const m = await import('./config.js'); CONFIG = { ...CONFIG, ...(m.default || {}), ...m }; } catch (e) { /* sem config */ }
+  if (globalThis.__CRM_SUPABASE__) return globalThis.__CRM_SUPABASE__;   // testes injetam um cliente
+  if (!CONFIG.SUPABASE_URL || !CONFIG.SUPABASE_ANON_KEY) return null;
+  const { createClient } = await import(SUPABASE_JS_URL);
+  return createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY, {
+    auth: { flowType: 'implicit', detectSessionInUrl: false, persistSession: true, autoRefreshToken: true, storageKey: 'avm-crm-auth' },
+    realtime: { params: { eventsPerSecond: 20 } },
+  });
+}
+function urlSite() {
+  if (CONFIG.SITE_URL) return CONFIG.SITE_URL;
+  const l = globalThis.location;
+  return l ? l.origin + l.pathname : undefined;
+}
+
+// ============================================================ estado do módulo
+export const STORE = { empresas: [], oportunidades: [], visitas: [], parceiros: [], carteiras: [], delegacoes: [], listas: [], listaStatus: [], usuarios: [] };
+
+let _sb = null, _me = null, _sessao = null, _perfil = null, _recuperacao = false;
+let _estado = { estado: 'carregando', lento: false, mensagem: '', motivo: '' };
+let _onChange = () => {}, _onStatus = () => {};
+let _iniciado = false;
+const _tab = { carteiras: new Map(), empresas: new Map(), oportunidades: new Map(), visitas: new Map(), parceiros: new Map(),
+  delegacoes: new Map(), listas: new Map(), perfis: new Map() };
+const _listaStatus = new Map();   // cnpj -> item (lista aberta)
+const _carregado = {};            // tipo -> boolean
+const _filas = new Map();         // caminho -> Promise
+let _timerChange = null, _colecoesMudadas = new Set();
+let _timerLento = null, _timerResync = null;
+let _jaPronto = false;
+let _canal = null, _canalLista = null, _canalPerfil = null;
+let _buffer = null;               // eventos realtime recebidos durante a carga
+let _geracao = 0;                 // muda a cada login/logout (descarta respostas antigas)
+let _bootPromise = null, _bootUid = null;
+const MSG_SEM_REDE_CARGA = 'Sem conexão, aguardando dados.';
+const MSG_LENTO = 'Os dados ainda não carregaram. Verifique a conexão.';
+const MSG_OFFLINE = 'Sem conexão – alterações bloqueadas';
+
+export function me() { return _me ? { ..._me } : null; }
+export function estado() { return { ..._estado, jaPronto: _jaPronto, carregado: carregado(), sessao: sessao() }; }
+export function jaPronto() { return _jaPronto; }
+function carregado() {
+  const o = {};
+  for (const t of ['empresas', 'oportunidades', 'visitas', 'parceiros', 'carteiras', 'delegacoes', 'listas']) o[t] = !!(_me && _carregado[t]);
+  return o;
+}
+function setEstado(novo, extra = {}) {
+  const ant = _estado;
+  const prox = { ..._estado, ...extra, estado: novo };
+  if (novo !== 'carregando') { prox.lento = false; if (!('mensagem' in extra)) prox.mensagem = ''; }
+  if (!('motivo' in extra) && novo !== ant.estado) prox.motivo = '';
+  _estado = prox;
+  if (prox.estado === 'pronto') _jaPronto = true;
+  if (ant.estado !== prox.estado || ant.lento !== prox.lento || ant.mensagem !== prox.mensagem || ant.motivo !== prox.motivo) {
+    try { _onStatus(estado()); } catch (e) { /* UI */ }
+  }
+}
+function setMensagem(m) {
+  if (_estado.mensagem === m) return;
+  _estado = { ..._estado, mensagem: m };
+  try { _onStatus(estado()); } catch (e) { /* UI */ }
+}
+function agendarChange(colecao) {
+  _colecoesMudadas.add(colecao);
+  if (_timerChange) return;
+  _timerChange = setTimeout(() => {
+    _timerChange = null;
+    const cols = [..._colecoesMudadas];
+    _colecoesMudadas = new Set();
+    try { _onChange(STORE, { colecao: cols.length === 1 ? cols[0] : cols }); } catch (e) { /* UI */ }
+  }, 50);
+}
+function setTimeoutUnref(fn, ms) {
+  const t = setTimeout(fn, ms);
+  if (t && typeof t.unref === 'function') t.unref();
+  return t;
+}
+
+// ============================================================ linhas <-> itens do STORE
+const snake = (k) => k.replace(/[A-Z]/g, (m) => '_' + m.toLowerCase());
+const camel = (k) => k.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
+const TS = ['criadoEm', 'atualizadoEm', 'etapaEm', 'concluidaEm', 'canceladaEm', 'aprovadoEm', 'em'];
+const DATAS = ['cnpjConsultadoEm', 'dataIndicacao', 'previsaoFechamento', 'dataFechamento', 'dataPerda', 'proximaAcaoData', 'data',
+  'proximoPassoData', 'prazo', 'dataBase'];
+const VAZIO_NULL = new Set([...TS, ...DATAS]);
+const NUMERICOS = new Set(['comissaoParceiroPct', 'comissaoSubparceiroPct', 'comissaoIndicadorPct', 'creditoEstimado', 'honorarioPct',
+  'honorarioEstimado', 'valorMensal', 'comissaoParceiroEstimada', 'comissaoParceiroMensal', 'comissaoSubparceiroEstimada',
+  'comissaoSubparceiroMensal', 'comissaoIndicadorEstimada', 'comissaoIndicadorMensal', 'comissaoTotalEstimada', 'comissaoTotalMensal',
+  'probabilidade', 'valorPonderado', 'valorMensalPonderado', 'propostaValor', 'comissaoPct', 'total']);
+const CAMPOS_CARTEIRA = ['gerenciada', 'nome', 'tipo', 'apelido', 'ativo'];
+// campos graváveis pelo front, por tabela (o resto é do banco: id, carteira_id, carimbos)
+const CAMPOS_TAB = {
+  carteiras: () => CAMPOS_CARTEIRA,
+  empresas: () => CAMPOS_EMPRESA,
+  oportunidades: () => CAMPOS_OPORTUNIDADE,
+  visitas: () => CAMPOS_VISITA,
+  parceiros: () => CAMPOS_PARCEIRO,
+  delegacoes: () => CAMPOS_DELEGACAO,
+};
+function paraLinha(tabela, o) {
+  const r = {};
+  for (const k of CAMPOS_TAB[tabela]()) {
+    if (!(k in o)) continue;
+    let v = o[k];
+    if (v === undefined) v = null;
+    if (VAZIO_NULL.has(k) && (v === '' || v === null)) v = null;
+    if (typeof v === 'number' && !Number.isFinite(v)) v = 0;
+    r[snake(k)] = v;
+  }
+  return r;
+}
+function caminhoDe(tabela, row) {
+  switch (tabela) {
+    case 'carteiras': return `carteiras/${row.id}`;
+    case 'parceiros': return `parceiros/${row.id}`;
+    case 'delegacoes': return `delegacoes/${row.carteira_id}/itens/${row.id}`;
+    case 'listas': return `listas/${row.id}`;
+    default: return `carteiras/${row.carteira_id}/${tabela}/${row.id}`;
+  }
+}
+function deLinha(tabela, row) {
+  const o = {};
+  for (const [k, v0] of Object.entries(row || {})) {
+    if (k === 'id' || k === 'carteira_id') continue;
+    const c = camel(k);
+    let v = v0;
+    if (VAZIO_NULL.has(c) && v === null) v = '';
+    if (NUMERICOS.has(c) && typeof v === 'string' && v !== '') v = Number(v);
+    o[c] = v;
+  }
+  return { ...o, _id: String(row.id), _carteira: row.carteira_id ?? null, _path: caminhoDe(tabela, row) };
+}
+function alvo(path) {
+  const s = String(path).split('/');
+  if (s[0] === 'carteiras' && s.length === 2) return { tabela: 'carteiras', id: s[1], carteira: null };
+  if (s[0] === 'carteiras' && s.length === 4 && ['empresas', 'oportunidades', 'visitas'].includes(s[2])) return { tabela: s[2], id: s[3], carteira: s[1] };
+  if (s[0] === 'delegacoes' && s.length === 4) return { tabela: 'delegacoes', id: s[3], carteira: s[1] };
+  if (s[0] === 'parceiros' && s.length === 2) return { tabela: 'parceiros', id: s[1], carteira: null };
+  throw new ErroCRM('desconhecido', 'Caminho inválido: ' + path);
+}
+
+// ------------------------------------------------------------ STORE
+function itemCarteira(row) {
+  const it = deLinha('carteiras', row);
+  return { ...it, criadoEm: it.criadoEm || '', ativo: it.ativo !== false, apelido: it.apelido || '', gerenciada: it.gerenciada === true,
+    tipo: it.tipo || '', nomeGravado: it.gerenciada === true ? str(it.nome, 60) : '' };
+}
+function reconstruir(tipo) {
+  if (tipo === 'carteiras') {
+    STORE.carteiras = [..._tab.carteiras.values()].map((c) => ({ ...c, nome: nomeExecutivo(c._id), email: emailExecutivo(c._id) }));
+  } else if (tipo === 'usuarios' || tipo === 'perfis') {
+    STORE.usuarios = verTudo() ? [..._tab.perfis.values()].map(usuarioDePerfil).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')) : [];
+    tipo = 'usuarios';
+  } else if (tipo === 'listaStatus') {
+    STORE.listaStatus = [..._listaStatus.values()];
+  } else {
+    STORE[tipo] = [..._tab[tipo].values()];
+  }
+  agendarChange(tipo);
+}
+function aplicarLinha(tabela, row) {
+  if (!row || row.id === undefined || row.id === null) return;
+  if (tabela === 'perfis') {
+    _tab.perfis.set(row.id, { ...row });
+    if (_me && row.id === _me.id) verificarMeuPerfil(row);
+    reconstruir('perfis'); reconstruir('carteiras');
+    return;
+  }
+  if (tabela === 'carteiras') { _tab.carteiras.set(row.id, itemCarteira(row)); reconstruir('carteiras'); return; }
+  _tab[tabela].set(String(row.id), deLinha(tabela, row));
+  reconstruir(tabela);
+}
+function removerLinha(tabela, id) {
+  if (id === undefined || id === null) return;
+  const m = tabela === 'perfis' ? _tab.perfis : _tab[tabela];
+  if (!m) return;
+  if (m.delete(tabela === 'perfis' ? id : String(id))) reconstruir(tabela === 'perfis' ? 'perfis' : tabela);
+}
+function limparTudo() {
+  for (const m of Object.values(_tab)) m.clear();
+  _listaStatus.clear();
+  for (const k of Object.keys(_carregado)) delete _carregado[k];
+  for (const k of Object.keys(STORE)) STORE[k] = [];
+  _cacheMunicipio.clear();
+  _listaAberta = null;
+  agendarChange(['empresas', 'oportunidades', 'visitas', 'parceiros', 'carteiras', 'delegacoes', 'listas', 'listaStatus', 'usuarios']);
+}
+
+// ------------------------------------------------------------ erros do banco/Auth
+const RE_REDE = /failed to fetch|networkerror|network request failed|load failed|fetch failed|timeout|ecconn|enotfound|socket/i;
+const TEXTO_MOTIVO = {
+  ganho_so_gestor: 'Só o gestor pode reabrir ou excluir um contrato fechado (Ganho).',
+  transferir_so_gestor: 'Só o gestor pode transferir empresas.',
+  listas_so_gestor: 'Só o gestor distribui ou descarta empresas das listas.',
+  usuarios_so_gestor: 'Só o gestor gerencia usuários.',
+  assistente_nao_conclui: 'A assistente não conclui tarefas; quem conclui é o executivo.',
+  executivo_so_conclui: 'Você só pode concluir a tarefa (com comentário).',
+};
+function ehErroRede(e) {
+  if (!e) return false;
+  if (globalThis.navigator && globalThis.navigator.onLine === false) return true;
+  const msg = String(e.message || e);
+  return (!e.code || e.code === '' || e.name === 'TypeError' || e.name === 'AuthRetryableFetchError') && RE_REDE.test(msg);
+}
+function traduzirErro(e, { escrita = false, acao = '' } = {}) {
+  if (e instanceof ErroCRM) return e;
+  const code = String(e?.code ?? '');
+  const msg = String(e?.message || '');
+  const det = String(e?.details || '');
+  const motivo = /^[a-z_]+$/.test(msg) ? msg : null;
+  if (ehErroRede(e)) {
+    if (_estado.estado === 'carregando') setMensagem(MSG_SEM_REDE_CARGA);
+    else if (_estado.estado === 'pronto') setEstado('offline', { mensagem: MSG_OFFLINE });
+    return new ErroCRM('offline', 'Sem conexão – alterações bloqueadas.');
+  }
+  if (code === 'PGRST301' || code === 'PGRST302' || /jwt expired|invalid jwt|jwt.*(malformed|invalid)/i.test(msg)) {
+    return new ErroCRM('sem_permissao', 'Sua sessão expirou. Entre novamente.', { motivo: 'sessao_expirada' });
+  }
+  if (code === '42501') {
+    const texto = det || (motivo && TEXTO_MOTIVO[motivo]) || (escrita ? 'Você não tem permissão para esta ação.' : 'Sem permissão para acessar estes dados.');
+    return new ErroCRM('sem_permissao', texto, motivo ? { motivo } : {});
+  }
+  if (code === '23505') {
+    if (/empresas_cnpj_na_carteira/.test(msg + det)) return new ErroCRM('cnpj_duplicado', 'Este CNPJ já está cadastrado nesta carteira.');
+    if (/empresas_cnpj_oficial/.test(msg + det)) return new ErroCRM('conflito_cnpj', 'Este CNPJ já está em outra carteira.', { uid: null, empresaId: null });
+    return new ErroCRM('validacao', 'Registro duplicado.', { campos: {} });
+  }
+  if (code === '23503') {
+    if (acao === 'delete') return new ErroCRM('tem_vinculos', 'Há registros vinculados; não é possível excluir.', {});
+    return new ErroCRM('validacao', 'Referência inválida (registro de outra carteira ou removido).', { campos: {} });
+  }
+  if (['23514', '23502', '22P02', '22007', '22008', '22001', '22023', '22003'].includes(code)) {
+    return new ErroCRM('validacao', det || (motivo ? msg : 'Dados recusados pelo banco: ' + msg), { campos: {}, motivo: motivo || undefined });
+  }
+  if (code === 'P0002' || code === 'PGRST116') return new ErroCRM('nao_encontrado', det || 'Registro não encontrado.');
+  if (code === 'P0001') return new ErroCRM('validacao', det || msg, { campos: {}, motivo: motivo || undefined });
+  if (code === '429' || e?.status === 429 || /rate limit|too many requests/i.test(msg) || code === '53400' || code === '54000' || code === '53100') {
+    return new ErroCRM('limite', 'Limite do servidor atingido. Aguarde um pouco e tente de novo.');
+  }
+  return new ErroCRM('desconhecido', 'Erro inesperado' + (msg ? ': ' + msg : '.'));
+}
+const falhou = (r) => r && r.error;
+
+// ------------------------------------------------------------ escrita (fila por caminho)
+function guardaEscrita() {
+  if (!_sb || !_me || _estado.estado === 'sem_acesso' || _estado.estado === 'sem_login') {
+    throw new ErroCRM('sem_permissao', 'Entre com seu e-mail e senha para alterar dados.');
+  }
+  if (_estado.estado === 'offline') throw new ErroCRM('offline', 'Sem conexão – alterações bloqueadas.');
+  if (_estado.estado === 'somente_leitura') throw new ErroCRM('somente_leitura', 'Você está em modo somente leitura.');
+}
+function enfileirar(path, fn) {
+  const ant = _filas.get(path) || Promise.resolve();
+  const prox = ant.catch(() => {}).then(fn);
+  _filas.set(path, prox);
+  prox.finally(() => { if (_filas.get(path) === prox) _filas.delete(path); }).catch(() => {});
+  return prox;
+}
+const ehAssistente = () => !!(_me && _me.papel === 'assistente');
+const ERRO_ASSISTENTE = () => new ErroCRM('sem_permissao', 'Perfil de assistente: somente leitura (só pode delegar tarefas).', { motivo: 'assistente_somente_leitura' });
+function guardaDados() {
+  guardaEscrita();
+  if (ehAssistente()) throw ERRO_ASSISTENTE();
+}
+// limpa undefined/NaN e campos "_"
+function limparGravacao(v) {
+  if (v === undefined) return null;
+  if (Array.isArray(v)) return v.map(limparGravacao);
+  if (v && typeof v === 'object') {
+    const o = {};
+    for (const k of Object.keys(v)) { if (k.startsWith('_')) continue; o[k] = limparGravacao(v[k]); }
+    return o;
+  }
+  if (typeof v === 'number' && !Number.isFinite(v)) return 0;
+  return v;
+}
+function copiar(v) {
+  if (Array.isArray(v)) return v.map(copiar);
+  if (v && typeof v === 'object') { const o = {}; for (const k of Object.keys(v)) o[k] = copiar(v[k]); return o; }
+  return v;
+}
+// acao: 'set' (criar) | 'update' | 'delete'
+async function escrever(path, acao, dados) {
+  guardaEscrita();
+  if (ehAssistente() && !path.startsWith('delegacoes/')) throw ERRO_ASSISTENTE(); // trava extra (o banco também barra)
+  const a = alvo(path);
+  const limpo = dados === undefined ? undefined : limparGravacao(dados);
+  const ger = _geracao;
+  return enfileirar(path, async () => {
+    guardaEscrita();
+    const T = _sb.from(a.tabela);
+    let r;
+    try {
+      if (acao === 'set') {
+        const row = { ...paraLinha(a.tabela, limpo), id: a.id };
+        if (a.carteira) row.carteira_id = a.carteira;
+        r = await T.insert(row).select();
+      } else if (acao === 'update') {
+        r = await T.update(paraLinha(a.tabela, limpo)).eq('id', a.id).select();
+      } else {
+        r = await T.delete().eq('id', a.id).select('id');
+      }
+    } catch (e) { throw traduzirErro(e, { escrita: true, acao }); }
+    if (falhou(r)) throw traduzirErro(r.error, { escrita: true, acao });
+    if (ger !== _geracao) return;
+    const linhas = Array.isArray(r.data) ? r.data : [];
+    if (acao === 'delete') {
+      if (!linhas.length && _tab[a.tabela]?.has(a.id)) throw new ErroCRM('sem_permissao', 'Você não tem permissão para excluir este registro.');
+      removerLinha(a.tabela, a.id);
+      return;
+    }
+    if (!linhas.length) {
+      throw acao === 'update' && !_tab[a.tabela]?.has(a.id)
+        ? new ErroCRM('nao_encontrado', 'Registro não encontrado.')
+        : new ErroCRM('sem_permissao', 'Você não tem permissão para alterar este registro.');
+    }
+    aplicarLinha(a.tabela, linhas[0]);
+  });
+}
+async function rpc(nome, args, { escrita = true } = {}) {
+  if (!_sb) throw new ErroCRM('sem_permissao', 'Entre com seu e-mail e senha.');
+  let r;
+  try { r = await _sb.rpc(nome, args); } catch (e) { throw traduzirErro(e, { escrita }); }
+  if (falhou(r)) throw traduzirErro(r.error, { escrita });
+  return r.data;
+}
+const novoId = () => globalThis.crypto.randomUUID();
+const agoraISO = () => new Date().toISOString();
+const carimboNovo = () => { const t = agoraISO(); return { criadoEm: t, atualizadoEm: t, criadoPor: _me.id, atualizadoPor: _me.id }; };
+const carimboEdicao = () => ({ atualizadoEm: agoraISO(), atualizadoPor: _me.id });
+function diferencas(item, novo, campos) {
+  const out = {};
+  for (const c of campos) if (JSON.stringify(item[c] ?? null) !== JSON.stringify(novo[c] ?? null)) out[c] = novo[c];
+  return out;
+}
+function semInternos(dados) {
+  const o = {};
+  for (const k of Object.keys(dados || {})) if (!k.startsWith('_') && dados[k] !== undefined) o[k] = dados[k];
+  return o;
+}
+const verTudo = () => !!(_me && (_me.papel === 'gestor' || _me.papel === 'assistente'));
+function podeCarteira(uid) {
+  if (!_me) return false;
+  return verTudo() || uid === _me.id;
+}
+
+// ============================================================ executivos
+function perfilDe(uid) { return _tab.perfis.get(uid) || null; }
+export function nomeExecutivo(uid) {
+  if (!uid) return '';
+  const c = _tab.carteiras.get(uid);
+  if (c && c.apelido) return c.apelido;            // definido pelo gestor ("Renomear carteira")
+  if (c && c.gerenciada) return c.nomeGravado || ('Carteira ' + String(uid).slice(-4));
+  const p = perfilDe(uid);
+  if (p && p.nome) return p.nome;
+  if (p && p.email) return p.email;
+  return 'Executivo ' + String(uid).slice(-4);
+}
+export function emailExecutivo(uid) { return (uid && perfilDe(uid)?.email) || ''; }
+export function rotuloExecutivo(uid) {           // "Nome (e-mail)"; só e-mail se o nome cair no e-mail
+  const n = nomeExecutivo(uid), em = emailExecutivo(uid);
+  if (_tab.carteiras.get(uid)?.gerenciada) return `${n} (gerenciada)`;
+  return em && n !== em ? `${n} (${em})` : n;
+}
+export function carteirasVisiveis() {
+  return STORE.carteiras.map((c) => ({
+    uid: c._id, nome: c.nome || nomeExecutivo(c._id), email: c.email || '', rotulo: rotuloExecutivo(c._id),
+    gerenciada: c.gerenciada === true, tipo: c.tipo || '', ativo: c.ativo !== false,
+  }))
+    .sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+}
+export function podeDefinirApelido() { return !!(_me && _me.isOwner); }
+export async function definirApelido(nome, uid = null) {
+  guardaDados();
+  if (!_me.isOwner) throw new ErroCRM('sem_permissao', 'Só o gestor pode renomear carteiras.', { motivo: 'apelido_so_gestor' });
+  const alvoUid = uid || _me.id;
+  if (!_tab.carteiras.has(alvoUid)) throw new ErroCRM('nao_encontrado', 'Carteira não encontrada.');
+  await escrever(`carteiras/${alvoUid}`, 'update', { apelido: str(nome, 40) });
+}
+
+// ============================================================ autenticação
+const RE_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+function erroAuth(e) {
+  if (ehErroRede(e)) return new ErroCRM('offline', 'Sem conexão. Verifique a internet e tente de novo.');
+  const code = String(e?.code || ''), msg = String(e?.message || '');
+  if (code === 'invalid_credentials' || /invalid login credentials/i.test(msg)) return new ErroCRM('credenciais_invalidas', 'E-mail ou senha incorretos.');
+  if (code === 'email_not_confirmed' || /email not confirmed/i.test(msg)) return new ErroCRM('email_nao_confirmado', 'Confirme seu e-mail pelo link que enviamos antes de entrar.');
+  if (code === 'weak_password' || /password should|weak password|at least \d+ char/i.test(msg)) return new ErroCRM('validacao', 'Senha fraca: use pelo menos 8 caracteres, com letras e números.', { campos: { senha: 'Senha fraca: use pelo menos 8 caracteres, com letras e números.' } });
+  if (code === 'same_password' || /different from the old/i.test(msg)) return new ErroCRM('validacao', 'A nova senha deve ser diferente da atual.', { campos: { senha: 'A nova senha deve ser diferente da atual.' } });
+  if (code === 'user_already_exists' || code === 'email_exists' || /already registered/i.test(msg)) return new ErroCRM('email_em_uso', 'Este e-mail já tem cadastro. Use "Esqueci a senha".');
+  if (code === 'signup_disabled') return new ErroCRM('sem_permissao', 'Cadastro desativado. Peça ao gestor.');
+  if (e?.status === 429 || /rate limit|too many/i.test(code + ' ' + msg)) return new ErroCRM('limite', 'Muitas tentativas. Aguarde alguns minutos e tente de novo.');
+  if (code === 'session_not_found' || code === 'session_expired' || /auth session missing/i.test(msg)) return new ErroCRM('sem_permissao', 'O link expirou. Peça um novo em "Esqueci a senha".', { motivo: 'sessao_expirada' });
+  return new ErroCRM('desconhecido', 'Não foi possível concluir' + (msg ? ': ' + msg : '.'));
+}
+function exigirCliente() { if (!_sb) throw new ErroCRM('sem_permissao', 'O CRM não está configurado (config.js).', { motivo: 'config_ausente' }); }
+function validarCredenciais(email, senha, { nome = null } = {}) {
+  const erros = {};
+  if (!RE_EMAIL.test(str(email))) erros.email = 'Informe um e-mail válido.';
+  if (typeof senha !== 'string' || senha.length < 8) erros.senha = 'A senha deve ter pelo menos 8 caracteres.';
+  if (nome !== null && !str(nome)) erros.nome = 'Informe seu nome.';
+  if (Object.keys(erros).length) throw new ErroCRM('validacao', 'Confira os campos destacados.', { campos: erros });
+}
+export function sessao() {
+  if (!_sessao) return null;
+  const p = _perfil;
+  return {
+    logado: true, recuperacao: _recuperacao,
+    usuario: { id: _sessao.user?.id || '', email: (_sessao.user?.email || '').toLowerCase() },
+    perfil: p ? { nome: p.nome || '', papel: p.papel, aprovado: p.aprovado === true, ativo: p.ativo !== false } : null,
+    aguardandoAprovacao: !!(p && !p.aprovado && p.ativo !== false),
+  };
+}
+export async function entrar(email, senha) {
+  exigirCliente();
+  if (!RE_EMAIL.test(str(email)) || !senha) throw new ErroCRM('validacao', 'Informe e-mail e senha.', { campos: { email: !RE_EMAIL.test(str(email)) ? 'Informe um e-mail válido.' : undefined, senha: !senha ? 'Informe a senha.' : undefined } });
+  let r;
+  try { r = await _sb.auth.signInWithPassword({ email: str(email).toLowerCase(), password: senha }); } catch (e) { throw erroAuth(e); }
+  if (r.error) throw erroAuth(r.error);
+  await iniciarSessao(r.data.session);
+  return sessao();
+}
+export async function sair() {
+  if (!_sb) return;
+  try { await _sb.auth.signOut({ scope: 'local' }); } catch (e) { /* encerra local mesmo assim */ }
+  await encerrarSessao();
+}
+export async function cadastrar(email, senha, nome) {
+  if (email && typeof email === 'object') ({ email, senha, nome } = email);
+  exigirCliente();
+  validarCredenciais(email, senha, { nome: nome ?? '' });
+  let r;
+  try {
+    r = await _sb.auth.signUp({ email: str(email).toLowerCase(), password: senha, options: { data: { nome: str(nome, 80) }, emailRedirectTo: urlSite() } });
+  } catch (e) { throw erroAuth(e); }
+  if (r.error) throw erroAuth(r.error);
+  const u = r.data?.user;
+  if (u && Array.isArray(u.identities) && u.identities.length === 0) throw new ErroCRM('email_em_uso', 'Este e-mail já tem cadastro. Use "Esqueci a senha".');
+  if (r.data?.session) await iniciarSessao(r.data.session);
+  return { precisaConfirmarEmail: !r.data?.session, mensagem: r.data?.session
+    ? 'Cadastro feito. Aguarde a aprovação do gestor.'
+    : 'Enviamos um link de confirmação para o seu e-mail. Depois de confirmar, aguarde a aprovação do gestor.' };
+}
+export async function recuperarSenha(email) {
+  exigirCliente();
+  if (!RE_EMAIL.test(str(email))) throw new ErroCRM('validacao', 'Informe um e-mail válido.', { campos: { email: 'Informe um e-mail válido.' } });
+  let r;
+  try { r = await _sb.auth.resetPasswordForEmail(str(email).toLowerCase(), { redirectTo: urlSite() }); } catch (e) { throw erroAuth(e); }
+  if (r.error) throw erroAuth(r.error);
+  return { mensagem: 'Se o e-mail estiver cadastrado, você vai receber um link para criar uma nova senha.' };
+}
+export async function redefinirSenha(novaSenha) {
+  exigirCliente();
+  if (typeof novaSenha !== 'string' || novaSenha.length < 8) throw new ErroCRM('validacao', 'A senha deve ter pelo menos 8 caracteres.', { campos: { senha: 'A senha deve ter pelo menos 8 caracteres.' } });
+  if (!_sessao) throw new ErroCRM('sem_permissao', 'O link expirou. Peça um novo em "Esqueci a senha".', { motivo: 'sessao_expirada' });
+  let r;
+  try { r = await _sb.auth.updateUser({ password: novaSenha }); } catch (e) { throw erroAuth(e); }
+  if (r.error) throw erroAuth(r.error);
+  const eraRecuperacao = _recuperacao;
+  _recuperacao = false;
+  if (eraRecuperacao) await iniciarSessao(_sessao, { forcar: true });
+  return { mensagem: 'Senha alterada.' };
+}
+export async function alterarMeuNome(nome) {
+  guardaEscrita();
+  const n = str(nome, 80);
+  if (!n) throw new ErroCRM('validacao', 'Informe seu nome.', { campos: { nome: 'Informe seu nome.' } });
+  const r = await _sb.from('perfis').update({ nome: n }).eq('id', _me.id).select();
+  if (falhou(r)) throw traduzirErro(r.error, { escrita: true });
+  if (r.data?.[0]) aplicarLinha('perfis', r.data[0]);
+}
+
+// ------------------------------------------------------------ usuários (gestor)
+function usuarioDePerfil(p) {
+  return { id: p.id, nome: p.nome || '', email: p.email || '', papel: p.papel, ativo: p.ativo !== false, aprovado: p.aprovado === true,
+    criadoEm: p.criado_em || '', aprovadoEm: p.aprovado_em || '', temCarteira: _tab.carteiras.has(p.id) };
+}
+const PAPEIS_OK = (p) => PAPEIS_USUARIO.includes(p);
+export async function listarUsuarios() {
+  if (!_me || !verTudo()) throw new ErroCRM('sem_permissao', 'Só o gestor e a assistente veem os usuários.', { motivo: 'usuarios_so_gestor' });
+  const r = await _sb.from('perfis').select('*').order('criado_em');
+  if (falhou(r)) throw traduzirErro(r.error);
+  for (const p of r.data || []) _tab.perfis.set(p.id, p);
+  reconstruir('perfis');
+  return STORE.usuarios.slice();
+}
+function exigirGestorUsuarios() {
+  guardaEscrita();
+  if (!_me.isOwner) throw new ErroCRM('sem_permissao', 'Só o gestor gerencia usuários.', { motivo: 'usuarios_so_gestor' });
+}
+async function aposMudarUsuario(p) {
+  if (p && p.id) _tab.perfis.set(p.id, p);
+  await recarregarTabela('carteiras');
+  reconstruir('perfis');
+  return p ? usuarioDePerfil(p) : null;
+}
+export async function aprovarUsuario(id, papel = 'executivo') {
+  exigirGestorUsuarios();
+  if (!PAPEIS_OK(papel)) throw new ErroCRM('validacao', 'Papel inválido.', { campos: { papel: 'Papel inválido.' } });
+  return aposMudarUsuario(await rpc('aprovar_usuario', { p_usuario: id, p_papel: papel }));
+}
+export async function definirPapel(id, papel) {
+  exigirGestorUsuarios();
+  if (!PAPEIS_OK(papel)) throw new ErroCRM('validacao', 'Papel inválido.', { campos: { papel: 'Papel inválido.' } });
+  return aposMudarUsuario(await rpc('definir_papel', { p_usuario: id, p_papel: papel }));
+}
+export async function desativarUsuario(id, ativo = false) {
+  exigirGestorUsuarios();
+  return aposMudarUsuario(await rpc('desativar_usuario', { p_usuario: id, p_ativo: ativo === true }));
+}
+
+// ============================================================ sessão -> carga -> realtime
+const TABELAS_CARGA = () => ['perfis', 'carteiras', 'parceiros', 'empresas', 'oportunidades', 'visitas', 'delegacoes', ...(verTudo() ? ['listas'] : [])];
+async function selecionarTudo(tabela, filtro = null, ordem = 'id') {
+  const todos = [];
+  const PAG = 1000;
+  for (let de = 0; ; de += PAG) {
+    let q = _sb.from(tabela).select('*');
+    if (filtro) for (const [c, v] of Object.entries(filtro)) q = q.eq(c, v);
+    const r = await q.order(ordem).range(de, de + PAG - 1);
+    if (falhou(r)) throw r.error;
+    const d = r.data || [];
+    todos.push(...d);
+    if (d.length < PAG) break;
+  }
+  return todos;
+}
+async function recarregarTabela(tabela) {
+  const linhas = await selecionarTudo(tabela);
+  const m = tabela === 'perfis' ? _tab.perfis : _tab[tabela];
+  m.clear();
+  for (const row of linhas) {
+    if (tabela === 'perfis') m.set(row.id, row);
+    else if (tabela === 'carteiras') m.set(row.id, itemCarteira(row));
+    else m.set(String(row.id), deLinha(tabela, row));
+  }
+  if (tabela !== 'perfis') _carregado[tabela] = true;
+  reconstruir(tabela === 'perfis' ? 'perfis' : tabela);
+  if (tabela === 'perfis') reconstruir('carteiras');
+}
+function evento(tabela, payload) {
+  if (_buffer) { _buffer.push([tabela, payload]); return; }
+  const tipo = payload.eventType || payload.type;
+  if (tipo === 'DELETE') removerLinha(tabela, payload.old?.id);
+  else aplicarLinha(tabela, payload.new);
+}
+function assinarRealtime() {
+  if (_canal) { try { _sb.removeChannel(_canal); } catch (e) { /* ok */ } }
+  const ger = _geracao;
+  let ch = _sb.channel('crm-' + _me.id + '-' + ger);
+  for (const t of TABELAS_CARGA()) ch = ch.on('postgres_changes', { event: '*', schema: 'public', table: t }, (p) => { if (ger === _geracao) evento(t, p); });
+  let jaInscrito = false;
+  _canal = ch.subscribe((status) => {
+    if (ger !== _geracao) return;
+    if (status === 'SUBSCRIBED') {
+      if (jaInscrito) ressincronizar().catch(() => {});   // reconectou: pega o que perdeu
+      jaInscrito = true;
+      if (_estado.estado === 'offline' && !(globalThis.navigator && globalThis.navigator.onLine === false)) setEstado('pronto', { mensagem: '' });
+    } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+      if (_estado.estado === 'pronto') setMensagem('Atualização ao vivo interrompida; reconectando…');
+    }
+  });
+}
+function verificarMeuPerfil(row) {
+  const antes = _perfil;
+  _perfil = row;
+  if (!antes) return;
+  if (antes.papel !== row.papel || antes.aprovado !== row.aprovado || antes.ativo !== row.ativo) {
+    setTimeoutUnref(() => { if (_sessao) iniciarSessao(_sessao, { forcar: true }).catch(() => {}); }, 0);
+  }
+}
+// acompanha o próprio perfil enquanto aguarda aprovação (entra sozinho quando o gestor aprovar)
+function vigiarPerfil(uid) {
+  if (_canalPerfil) { try { _sb.removeChannel(_canalPerfil); } catch (e) { /* ok */ } }
+  const ger = _geracao;
+  _canalPerfil = _sb.channel('perfil-' + uid + '-' + ger)
+    .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'perfis', filter: `id=eq.${uid}` }, (p) => {
+      if (ger !== _geracao) return;
+      const row = p.new || {};
+      if (row.aprovado && row.ativo) iniciarSessao(_sessao, { forcar: true }).catch(() => {});
+    })
+    .subscribe();
+}
+
+async function iniciarSessao(session, { forcar = false } = {}) {
+  if (!session || !session.user) { await encerrarSessao(); return; }
+  if (!forcar && _bootUid === session.user.id && _bootPromise) { _sessao = session; return _bootPromise; }
+  _bootUid = session.user.id;
+  _sessao = session;
+  _bootPromise = (async () => {
+    await pararAssinaturas();
+    _geracao++;
+    const ger = _geracao;
+    limparTudo();
+    _me = null; _perfil = null; _jaPronto = false;
+    if (_recuperacao) { setEstado('redefinir_senha', { mensagem: 'Crie uma nova senha.', motivo: 'redefinir_senha' }); return; }
+    setEstado('carregando', { lento: false, mensagem: '' });
+    armarTimerLento();
+    const uid = session.user.id;
+    let r;
+    try { r = await _sb.from('perfis').select('*').eq('id', uid).maybeSingle(); } catch (e) { r = { error: e }; }
+    if (ger !== _geracao) return;
+    if (falhou(r)) { const er = traduzirErro(r.error); if (er.code !== 'offline') setEstado('sem_acesso', { mensagem: er.message, motivo: 'erro' }); else agendarRetentativa(); return; }
+    const p = r.data;
+    if (!p) { setEstado('sem_acesso', { mensagem: 'Seu perfil ainda não foi criado. Saia e entre de novo; se continuar, avise o gestor.', motivo: 'sem_perfil' }); return; }
+    _perfil = p;
+    _tab.perfis.set(p.id, p);
+    if (p.ativo === false) { setEstado('sem_acesso', { mensagem: 'Seu acesso foi desativado pelo gestor.', motivo: 'inativo' }); return; }
+    if (!p.aprovado) {
+      setEstado('sem_acesso', { mensagem: 'Cadastro recebido. Aguarde o gestor aprovar o seu acesso; esta tela atualiza sozinha.', motivo: 'aguardando_aprovacao' });
+      vigiarPerfil(uid);
+      return;
+    }
+    _me = { id: uid, isOwner: p.papel === 'gestor', papel: p.papel, email: (p.email || session.user.email || '').toLowerCase(), nome: p.nome || '' };
+    try { _onStatus(estado()); } catch (e) { /* UI */ }
+    await carregarTudo(ger);
+  })();
+  return _bootPromise;
+}
+async function carregarTudo(ger) {
+  _buffer = [];
+  assinarRealtime();
+  try {
+    const tabelas = TABELAS_CARGA();
+    const res = await Promise.all(tabelas.map((t) => selecionarTudo(t)));
+    if (ger !== _geracao) return;
+    tabelas.forEach((t, i) => {
+      const m = t === 'perfis' ? _tab.perfis : _tab[t];
+      m.clear();
+      for (const row of res[i]) {
+        if (t === 'perfis') m.set(row.id, row);
+        else if (t === 'carteiras') m.set(row.id, itemCarteira(row));
+        else m.set(String(row.id), deLinha(t, row));
+      }
+      if (t !== 'perfis') _carregado[t] = true;
+    });
+    if (!verTudo()) _carregado.listas = true;
+    const pend = _buffer || [];
+    _buffer = null;
+    for (const [t, p] of pend) evento(t, p);
+    for (const t of [...tabelas, 'perfis']) reconstruir(t === 'perfis' ? 'perfis' : t);
+    reconstruir('carteiras');
+    if (_timerLento) { clearTimeout(_timerLento); _timerLento = null; }
+    setEstado('pronto', { mensagem: '' });
+    armarResync();
+  } catch (e) {
+    _buffer = null;
+    if (ger !== _geracao) return;
+    const er = traduzirErro(e);
+    if (er.code === 'offline') agendarRetentativa();
+    else setMensagem('Erro ao carregar dados: ' + er.message);
+  }
+}
+function agendarRetentativa() {
+  setMensagem(MSG_SEM_REDE_CARGA);
+  const ger = _geracao;
+  setTimeoutUnref(() => { if (ger === _geracao && _sessao && !_jaPronto) iniciarSessao(_sessao, { forcar: true }).catch(() => {}); }, 5000);
+}
+function armarTimerLento() {
+  if (_timerLento) clearTimeout(_timerLento);
+  _timerLento = setTimeoutUnref(() => {
+    _timerLento = null;
+    if (_estado.estado === 'carregando') setEstado('carregando', { lento: true, mensagem: MSG_LENTO });
+  }, 10000);
+}
+function armarResync() {
+  if (_timerResync) clearInterval(_timerResync);
+  _timerResync = setInterval(() => { ressincronizar().catch(() => {}); }, 5 * 60 * 1000);
+  if (_timerResync && typeof _timerResync.unref === 'function') _timerResync.unref();
+}
+export async function ressincronizar() {
+  if (!_sb || !_me) return;
+  const ger = _geracao;
+  try {
+    for (const t of TABELAS_CARGA()) { if (ger !== _geracao) return; await recarregarTabela(t); }
+    if (_listaAberta && ger === _geracao) await carregarStatusLista(_listaAberta);
+    if (_estado.estado === 'offline') setEstado('pronto', { mensagem: '' });
+    else if (_estado.mensagem) setMensagem('');
+  } catch (e) { traduzirErro(e); }
+}
+async function pararAssinaturas() {
+  for (const ch of [_canal, _canalLista, _canalPerfil]) if (ch) { try { await _sb.removeChannel(ch); } catch (e) { /* ok */ } }
+  _canal = _canalLista = _canalPerfil = null;
+  if (_timerResync) { clearInterval(_timerResync); _timerResync = null; }
+}
+async function encerrarSessao() {
+  await pararAssinaturas();
+  _geracao++;
+  _sessao = null; _me = null; _perfil = null; _jaPronto = false; _recuperacao = false; _bootPromise = null; _bootUid = null;
+  limparTudo();
+  setEstado('sem_login', { mensagem: '', motivo: 'sem_login' });
+}
+
+// ============================================================ init
+export async function init({ onChange, onStatus } = {}) {
+  _onChange = typeof onChange === 'function' ? onChange : () => {};
+  _onStatus = typeof onStatus === 'function' ? onStatus : () => {};
+  if (_iniciado) return { me: me(), carteiras: STORE.carteiras };
+  _iniciado = true;
+  setEstado('carregando', { lento: false, mensagem: '' });
+  try { _onStatus(estado()); } catch (e) { /* UI */ }
+  try { _sb = await criarCliente(); } catch (e) { _sb = null; }
+  if (!_sb) {
+    setEstado('sem_acesso', { mensagem: 'O CRM não está configurado: preencha SUPABASE_URL e SUPABASE_ANON_KEY em config.js.', motivo: 'config_ausente' });
+    return { me: null, carteiras: [] };
+  }
+  _sb.auth.onAuthStateChange((ev, session) => {
+    // não chamar o Supabase dentro do callback (recomendação do supabase-js): agenda
+    setTimeoutUnref(() => {
+      if (ev === 'SIGNED_OUT') { // evento atrasado não pode derrubar um login novo: confere a sessão atual
+        _sb.auth.getSession().then((r) => { if (!r?.data?.session && _sessao) encerrarSessao(); }).catch(() => {}); return; }
+      if (ev === 'PASSWORD_RECOVERY') { _recuperacao = true; _sessao = session; setEstado('redefinir_senha', { mensagem: 'Crie uma nova senha.', motivo: 'redefinir_senha' }); return; }
+      if (ev === 'TOKEN_REFRESHED' || ev === 'USER_UPDATED') { if (session) _sessao = session; return; }
+      if (ev === 'SIGNED_IN' && session && session.user?.id !== _bootUid) iniciarSessao(session).catch(() => {});
+    }, 0);
+  });
+  // retorno de link de e-mail (confirmação de cadastro / recuperação de senha)
+  if (_retornoUrl) {
+    if (_retornoUrl.erro) {
+      setEstado('sem_login', { mensagem: 'O link do e-mail é inválido ou expirou. Peça um novo.', motivo: 'sem_login' });
+    } else if (_retornoUrl.access_token && _retornoUrl.refresh_token) {
+      if (_retornoUrl.type === 'recovery') _recuperacao = true;
+      try { await _sb.auth.setSession({ access_token: _retornoUrl.access_token, refresh_token: _retornoUrl.refresh_token }); } catch (e) { /* cai no getSession */ }
+    }
+  }
+  let session = null;
+  try { const r = await _sb.auth.getSession(); session = r?.data?.session || null; } catch (e) { session = null; }
+  if (!session) {
+    if (_estado.estado !== 'sem_login') setEstado('sem_login', { mensagem: _estado.mensagem || '', motivo: 'sem_login' });
+    return { me: null, carteiras: [] };
+  }
+  await iniciarSessao(session);
+  const g = globalThis;
+  if (typeof g.addEventListener === 'function') {
+    try {
+      g.addEventListener('offline', () => { if (_estado.estado === 'pronto') setEstado('offline', { mensagem: MSG_OFFLINE }); });
+      g.addEventListener('online', () => { if (_estado.estado === 'offline') { setEstado('pronto', { mensagem: '' }); ressincronizar().catch(() => {}); } });
+    } catch (e) { /* ok */ }
+  }
+  const doc = g.document;
+  if (doc && typeof doc.addEventListener === 'function') {
+    let ultimo = Date.now();
+    doc.addEventListener('visibilitychange', () => {
+      if (doc.visibilityState === 'visible' && Date.now() - ultimo > 60000) { ultimo = Date.now(); ressincronizar().catch(() => {}); }
+    });
+  }
+  return { me: me(), carteiras: STORE.carteiras };
+}
+
+// ============================================================ helpers de busca no STORE
+const acharEmpresa = (id) => STORE.empresas.find((e) => e._id === id) || null;
+const acharOportunidade = (id) => STORE.oportunidades.find((o) => o._id === id) || null;
+const acharVisita = (id) => STORE.visitas.find((v) => v._id === id) || null;
+const acharParceiro = (id) => STORE.parceiros.find((p) => p._id === id) || null;
+function exigir(item, oque) {
+  if (!item) throw new ErroCRM('nao_encontrado', `${oque} não encontrada(o).`);
+  if (item._carteira && !podeCarteira(item._carteira)) throw new ErroCRM('sem_permissao', 'Sem permissão nesta carteira.');
+  return item;
+}
+
+// ============================================================ permissões de integridade (B-1 / I-6)
+export function podeVerTudo() { return verTudo(); }
+export function podeEditar() {
+  return !!(_me && !ehAssistente() && _sb && !['sem_acesso', 'sem_login', 'somente_leitura', 'offline', 'redefinir_senha'].includes(_estado.estado));
+}
+export function podeCriar() { return podeEditar(); }
+export function podeDelegar() { return !!(_me && verTudo() && _sb && !['sem_acesso', 'sem_login', 'offline'].includes(_estado.estado)); }
+export function podeConcluirDelegacao(d) {
+  if (!_me || !d || d.status !== 'aberta' || ehAssistente()) return false;
+  return _me.isOwner || d._carteira === _me.id;
+}
+export function podeExcluirDelegacao() { return !!(_me && _me.isOwner); }
+export function podeTransferir() { return !!(_me && _me.isOwner); }
+export function podeGerenciarCarteiras() { return !!(_me && _me.isOwner); }
+export function podeGerenciarUsuarios() { return !!(_me && _me.isOwner); }
+export function podeExcluirParceiro() { return !!(_me && _me.isOwner); }
+export function podeReabrirGanho() { return !!(_me && _me.isOwner); }
+export function podeExcluirOportunidade(op) {
+  if (!_me || !op) return false;
+  if (ehAssistente()) return false;
+  if (op.etapa === 'ganho' && !_me.isOwner) return false;
+  return podeCarteira(op._carteira);
+}
+const erroGanho = (acao) => new ErroCRM('sem_permissao', `Só o gestor pode ${acao} um contrato fechado (Ganho).`, { motivo: 'ganho_so_gestor' });
+
+// ============================================================ CNPJ
+export async function checarConflitoCnpj(cnpj, idIgnorar = null, { carteira = null } = {}) {
+  const c = normalizarCnpj(cnpj);
+  const vazio = { conflito: false, mesmaCarteira: false, uid: null, empresaId: null };
+  if (!validarCnpj(c)) return vazio;
+  const destino = carteira || (_me && _me.id) || null;
+  const outra = STORE.empresas.find((e) => e.cnpj === c && e._id !== idIgnorar && e._carteira !== destino);
+  if (_sb && _me) {
+    const d = await rpc('checar_conflito_cnpj', { p_cnpj: c, p_ignorar: idIgnorar, p_carteira: destino }, { escrita: false });
+    if (d && d.conflito) return { conflito: true, mesmaCarteira: d.mesmaCarteira === true, uid: d.uid || null, empresaId: d.empresaId || null };
+  }
+  if (outra) return { conflito: true, mesmaCarteira: false, uid: outra._carteira, empresaId: outra._id };
+  return vazio;
+}
+
+// --- consulta no navegador (BrasilAPI -> Minha Receita); mapeamento = cnpj_lookup.py / CNPJ.md §4
+function regimeDeTexto(forma) {
+  const f = String(forma || '').toUpperCase();
+  if (f.includes('REAL')) return 'Lucro Real';
+  if (f.includes('PRESUMIDO')) return 'Lucro Presumido';
+  if (f.includes('ARBITRADO')) return 'Lucro Arbitrado';
+  if (f.includes('IMUN') || f.includes('ISENT')) return 'Imune/Isenta';
+  return 'Desconhecido';
+}
+function ultimoRegime(lista) {
+  const linhas = (Array.isArray(lista) ? lista : []).filter((r) => r && typeof r === 'object' && r.ano && !r.cnpj_da_scp);
+  if (!linhas.length) return [null, null];
+  const ano = Math.max(...linhas.map((r) => Number(r.ano)));
+  const prio = ['Lucro Real', 'Lucro Presumido', 'Lucro Arbitrado', 'Imune/Isenta', 'Desconhecido'];
+  const regs = linhas.filter((r) => Number(r.ano) === ano).map((r) => regimeDeTexto(r.forma_de_tributacao));
+  regs.sort((a, b) => prio.indexOf(a) - prio.indexOf(b));
+  return [regs[0], ano];
+}
+const txt = (v) => (v === null || v === undefined ? '' : String(v).trim());
+export function mapearCnpj(j, fonte = '') {
+  j = j || {};
+  const simples = j.opcao_pelo_simples === true && !j.data_exclusao_do_simples;
+  const mei = j.opcao_pelo_mei === true && !j.data_exclusao_do_mei;
+  const [regimeEcf, anoEcf] = ultimoRegime(j.regime_tributario);
+  let regime, ano;
+  if (mei) { regime = 'MEI'; ano = null; } else if (simples) { regime = 'Simples Nacional'; ano = null; } else if (regimeEcf) { regime = regimeEcf; ano = anoEcf; } else { regime = 'Desconhecido'; ano = null; }
+  let situacao = txt(j.descricao_situacao_cadastral);
+  if (!situacao && j.situacao_cadastral !== null && j.situacao_cadastral !== undefined) {
+    situacao = ({ 1: 'NULA', 2: 'ATIVA', 3: 'SUSPENSA', 4: 'INAPTA', 8: 'BAIXADA' })[Number(j.situacao_cadastral)] || txt(j.situacao_cadastral);
+  }
+  let cnae = txt(j.cnae_fiscal);
+  if (/^\d+$/.test(cnae)) cnae = cnae.padStart(7, '0');
+  const tel = normalizarCnpj(j.ddd_telefone_1) || normalizarCnpj(j.ddd_telefone_2);
+  return {
+    cnpj: normalizarCnpj(j.cnpj), razaoSocial: txt(j.razao_social), nomeFantasia: txt(j.nome_fantasia), situacao, cnae,
+    cnaeDescricao: txt(j.cnae_fiscal_descricao), porte: txt(j.porte || j.descricao_porte), naturezaJuridica: txt(j.natureza_juridica),
+    municipio: txt(j.municipio), uf: txt(j.uf).toUpperCase(), telefone: tel, email: txt(j.email).toLowerCase(),
+    simples: !!simples, mei: !!mei, regimeTributario: regime, anoRegime: ano, regimeEcf: regimeEcf || '', anoEcf: anoEcf ?? null,
+    socios: (Array.isArray(j.qsa) ? j.qsa : []).map((s) => txt(s && s.nome_socio)).filter(Boolean),
+    cnpjStatus: 'consultado', cnpjFonte: fonte, cnpjErro: '', cnpjConsultadoEm: hojeISO(),
+  };
+}
+async function buscarJson(url, ms = 15000) {
+  const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+  const t = ctl ? setTimeoutUnref(() => ctl.abort(), ms) : null;
+  try {
+    const resp = await globalThis.fetch(url, { headers: { Accept: 'application/json' }, signal: ctl ? ctl.signal : undefined });
+    return { status: resp.status, ok: resp.ok, json: resp.ok ? await resp.json() : null };
+  } finally { if (t) clearTimeout(t); }
+}
+const CAMPOS_LOTE = ['razaoSocial', 'nomeFantasia', 'situacao', 'cnae', 'cnaeDescricao', 'porte', 'naturezaJuridica', 'municipio', 'uf',
+  'telefone', 'email', 'simples', 'mei', 'regimeTributario', 'anoRegime', 'regimeEcf', 'anoEcf', 'socios', 'cnpjStatus', 'cnpjFonte',
+  'cnpjErro', 'cnpjConsultadoEm'];
+// -> objeto no formato da empresa (para preencher o formulário). Com { empresaId } grava na empresa (se puder editar).
+export async function consultarCnpj(cnpj, { empresaId = null } = {}) {
+  const d = normalizarCnpj(cnpj);
+  if (!validarCnpj(d)) return { cnpj: d, cnpjStatus: 'invalido', cnpjErro: 'CNPJ inválido (dígitos verificadores).' };
+  let res = null;
+  const erros = [];
+  for (const [fonte, url] of FONTES_CNPJ) {
+    let r = null;
+    for (let tentativa = 0; tentativa < 2 && !r; tentativa++) {
+      try {
+        const x = await buscarJson(url(d));
+        if (x.status === 404) { res = { cnpj: d, cnpjStatus: 'nao_encontrado', cnpjErro: `${fonte}: CNPJ não encontrado`, cnpjFonte: fonte, cnpjConsultadoEm: hojeISO() }; break; }
+        if (x.ok && x.json) { r = mapearCnpj(x.json, fonte); break; }
+        erros.push(`${fonte}: HTTP ${x.status}`);
+        if (!(x.status === 429 || x.status >= 500)) break;
+        await new Promise((ok) => setTimeout(ok, 1500 * (tentativa + 1)));
+      } catch (e) {
+        erros.push(`${fonte}: ${e && e.name === 'AbortError' ? 'tempo esgotado' : 'falha de rede'}`);
+        break;
+      }
+    }
+    if (res) break;
+    if (r) { res = r; break; }
+  }
+  if (!res) res = { cnpj: d, cnpjStatus: 'pendente', cnpjErro: erros.join('; ').slice(0, 300) };
+  if (empresaId) {
+    const item = acharEmpresa(empresaId);
+    if (item && item.cnpj === d && podeEditar() && podeCarteira(item._carteira)) {
+      const base = normEmpresa(item);
+      const mesclado = { ...base };
+      for (const k of CAMPOS_LOTE) {
+        if (!(k in res)) continue;
+        const v = res[k];
+        const vazio = v === '' || v === null || (Array.isArray(v) && !v.length);
+        if (vazio && !['cnpjErro', 'anoRegime', 'anoEcf'].includes(k) && base[k] !== '' && base[k] !== null) continue; // não apaga dado bom
+        mesclado[k] = v;
+      }
+      if (mesclado.uf && !UFS.includes(mesclado.uf)) mesclado.uf = base.uf;
+      if (!emailOk(mesclado.email)) mesclado.email = base.email;
+      if (mesclado.regimeTributario && !REGIMES.includes(mesclado.regimeTributario)) mesclado.regimeTributario = 'Desconhecido';
+      const novo = normEmpresa(mesclado);
+      novo.cnpjStatus = CNPJ_STATUS.includes(res.cnpjStatus) ? res.cnpjStatus : 'erro';
+      const payload = diferencas(item, novo, CAMPOS_LOTE);
+      if (Object.keys(payload).length && validarEmpresa(novo).ok) {
+        try { await escrever(item._path, 'update', { ...payload, ...carimboEdicao() }); res.gravado = true; } catch (e) { res.gravado = false; res.erroGravacao = e.message; }
+      }
+    }
+  }
+  return res;
+}
+let _consultandoPendentes = false;
+export async function consultarPendentes({ limite = 20, pausaMs = 700, onProgresso = null } = {}) {
+  if (_consultandoPendentes || !podeEditar()) return { consultadas: 0 };
+  _consultandoPendentes = true;
+  let n = 0;
+  try {
+    const pend = STORE.empresas.filter((e) => e.cnpjStatus === 'pendente' && podeCarteira(e._carteira)).slice(0, limite);
+    for (const e of pend) {
+      await consultarCnpj(e.cnpj, { empresaId: e._id });
+      n++;
+      if (typeof onProgresso === 'function') { try { onProgresso({ feitas: n, total: pend.length }); } catch (er) { /* UI */ } }
+      await new Promise((ok) => setTimeout(ok, pausaMs));
+    }
+  } finally { _consultandoPendentes = false; }
+  return { consultadas: n };
+}
+
+// ============================================================ CRUD empresa
+export async function salvarEmpresa(dados, id = null, { carteira = null, ignorarConflito = false } = {}) {
+  guardaDados();
+  const entrada = semInternos(dados);
+  delete entrada.cnpjStatus; delete entrada.conflitoCnpj;
+  let item = null, uid;
+  if (id) {
+    item = exigir(acharEmpresa(id), 'Empresa');
+    uid = item._carteira;
+  } else {
+    if (carteira && carteira !== _me.id && !_me.isOwner) throw new ErroCRM('sem_permissao', 'Você só pode cadastrar na sua carteira.');
+    uid = (_me.isOwner && carteira) ? carteira : _me.id;
+    if (!_tab.carteiras.has(uid)) throw new ErroCRM('nao_encontrado', 'Carteira de destino não encontrada.');
+  }
+  const base = item ? normEmpresa(item) : normEmpresa({});
+  const novo = normEmpresa({ ...base, ...entrada });
+  if (!item) novo.cnpjStatus = 'pendente';
+  exigirValido(validarEmpresa({ ...base, ...entrada }));
+
+  const cnpjMudou = !item || novo.cnpj !== base.cnpj;
+  if (cnpjMudou) {
+    if (item) novo.cnpjStatus = 'pendente';
+    const dup = STORE.empresas.find((e) => e._carteira === uid && e.cnpj === novo.cnpj && e._id !== id);
+    if (dup) throw new ErroCRM('cnpj_duplicado', 'Este CNPJ já está cadastrado nesta carteira.', { empresaId: dup._id });
+    const cf = await checarConflitoCnpj(novo.cnpj, id, { carteira: uid });
+    if (cf.conflito && cf.mesmaCarteira) throw new ErroCRM('cnpj_duplicado', 'Este CNPJ já está cadastrado nesta carteira.', { empresaId: cf.empresaId });
+    if (cf.conflito && !ignorarConflito) {
+      throw new ErroCRM('conflito_cnpj', 'Este CNPJ já está em outra carteira.', { uid: cf.uid, empresaId: cf.empresaId });
+    }
+    novo.conflitoCnpj = !!cf.conflito;
+  }
+  let idFinal = id;
+  if (!item) {
+    idFinal = novoId();
+    await escrever(`carteiras/${uid}/empresas/${idFinal}`, 'set', { ...novo, ...carimboNovo() });
+  } else {
+    const payload = diferencas(item, novo, CAMPOS_EMPRESA);
+    if (Object.keys(payload).length) await escrever(item._path, 'update', { ...payload, ...carimboEdicao() });
+  }
+  if (cnpjMudou && CONFIG.CONSULTAR_CNPJ_AO_SALVAR !== false && typeof globalThis.fetch === 'function') {
+    const alvoId = idFinal, c = novo.cnpj;
+    setTimeoutUnref(() => { consultarCnpj(c, { empresaId: alvoId }).catch(() => {}); }, 0);
+  }
+  return idFinal;
+}
+
+export async function excluirEmpresa(id, { cascata = false } = {}) {
+  guardaDados();
+  const item = exigir(acharEmpresa(id), 'Empresa');
+  const uid = item._carteira;
+  const visitas = STORE.visitas.filter((v) => v._carteira === uid && v.empresaId === id);
+  const ops = STORE.oportunidades.filter((o) => o._carteira === uid && o.empresaId === id);
+  if (!_me.isOwner && ops.some((o) => o.etapa === 'ganho')) throw erroGanho('excluir a empresa que tem');
+  if ((visitas.length || ops.length) && !cascata) {
+    throw new ErroCRM('tem_vinculos', `Esta empresa tem ${ops.length} oportunidade(s) e ${visitas.length} visita(s).`,
+      { oportunidades: ops.length, visitas: visitas.length });
+  }
+  for (const v of visitas) await escrever(v._path, 'delete');
+  for (const o of ops) await escrever(o._path, 'delete');
+  await escrever(item._path, 'delete');
+  return id;
+}
+
+async function recarregarEmpresa(id) {
+  const [e, o, v, d] = await Promise.all([
+    _sb.from('empresas').select('*').eq('id', id),
+    _sb.from('oportunidades').select('*').eq('empresa_id', id),
+    _sb.from('visitas').select('*').eq('empresa_id', id),
+    _sb.from('delegacoes').select('*').eq('empresa_id', id),
+  ]);
+  for (const [t, r] of [['empresas', e], ['oportunidades', o], ['visitas', v], ['delegacoes', d]]) {
+    if (falhou(r)) continue;
+    for (const row of r.data || []) aplicarLinha(t, row);
+  }
+}
+export async function transferirEmpresa(id, uidDestino) {
+  guardaDados();
+  if (!_me.isOwner) throw new ErroCRM('sem_permissao', 'Só o gestor pode transferir empresas.', { motivo: 'transferir_so_gestor' });
+  if (!uidDestino || !_tab.carteiras.has(uidDestino)) throw new ErroCRM('nao_encontrado', 'Carteira de destino não encontrada.');
+  const emp = acharEmpresa(id);
+  if (!emp) throw new ErroCRM('nao_encontrado', 'Empresa não encontrada.');
+  if (emp._carteira === uidDestino) return id;
+  if (STORE.empresas.some((e) => e._carteira === uidDestino && e.cnpj === emp.cnpj && e._id !== id)) {
+    throw new ErroCRM('cnpj_duplicado', 'A carteira de destino já tem uma empresa com este CNPJ.');
+  }
+  await enfileirar(emp._path, () => rpc('transferir_empresa', { p_empresa: id, p_destino: uidDestino }));
+  await recarregarEmpresa(id);
+  return id;
+}
+
+// ============================================================ CRUD oportunidade
+function aplicarEtapa(op, etapaNova, etapaAnterior, probInformada) {
+  const em = agoraISO();
+  op.etapa = etapaNova;
+  if (etapaNova !== etapaAnterior) {
+    op.etapaEm = em;
+    op.historico = [...(op.historico || []), { em, etapa: etapaNova, por: _me.id }].slice(-MAX_HISTORICO);
+    op.probabilidade = (probInformada === null || probInformada === undefined || probInformada === '')
+      ? ETAPA_POR_ID[etapaNova].prob : parseNumero(probInformada);
+    if (etapaAnterior === 'ganho') op.dataFechamento = '';
+    if (etapaAnterior === 'perdido') { op.dataPerda = ''; op.motivoPerda = ''; op.motivoPerdaTexto = ''; }
+  } else if (probInformada !== null && probInformada !== undefined && probInformada !== '') {
+    op.probabilidade = parseNumero(probInformada);
+  }
+  if (etapaNova === 'ganho') op.probabilidade = 100;
+  if (etapaNova === 'perdido') { op.probabilidade = 0; if (!op.dataPerda) op.dataPerda = hojeISO(); }
+  return op;
+}
+// Copia a % do cadastro ao escolher/trocar participante sem % informada; sem participante -> 0.
+function aplicarParticipantes(bruto, base, entrada) {
+  for (const pp of PAPEIS_OPORTUNIDADE) {
+    const novo = idOuNull(bruto[pp.campoId]);
+    bruto[pp.campoId] = novo;
+    if (!novo) { bruto[pp.campoPct] = 0; continue; }
+    const mudou = !base || novo !== idOuNull(base[pp.campoId]);
+    const v = entrada[pp.campoPct];
+    if (mudou && (v === undefined || v === null || v === '')) {
+      const p = acharParceiro(novo);
+      bruto[pp.campoPct] = p ? (p.comissaoPct ?? COMISSAO_PCT_PADRAO) : 0;
+    }
+  }
+  return bruto;
+}
+export function sugerirParceiroPai(subparceiroId) {
+  const p = acharParceiro(subparceiroId);
+  return (p && categoriaParceiro(p) === 'subparceiro' && p.parceiroPaiId) ? p.parceiroPaiId : null;
+}
+const CALCULADOS_OP = ['etapaEm', 'historico', 'comissaoParceiroEstimada', 'comissaoParceiroMensal', 'comissaoSubparceiroEstimada',
+  'comissaoSubparceiroMensal', 'comissaoIndicadorEstimada', 'comissaoIndicadorMensal', 'comissaoTotalEstimada', 'comissaoTotalMensal',
+  'valorPonderado', 'valorMensalPonderado'];
+
+function tituloAuto(o) {
+  if (o.titulo) return o.titulo;
+  const e = acharEmpresa(o.empresaId);
+  return str(`${o.tese} – ${nomeEmpresa(e)}`, 120);
+}
+
+export async function salvarOportunidade(dados, id = null) {
+  guardaDados();
+  const entrada = semInternos(dados);
+  for (const k of CALCULADOS_OP) delete entrada[k];
+  // honorarioEstimado só é mantido se honorarioManual; senão calcularEstimativas recalcula.
+
+  if (!id) {
+    const emp = acharEmpresa(entrada.empresaId);
+    if (!emp) throw new ErroCRM('validacao', 'Escolha a empresa.', { campos: { empresaId: 'Escolha a empresa.' } });
+    exigir(emp, 'Empresa');
+    const uid = emp._carteira;
+    const etapa = str(entrada.etapa) || 'prospeccao';
+    if (!ETAPA_POR_ID[etapa]) throw new ErroCRM('validacao', 'Etapa inválida.', { campos: { etapa: 'Etapa inválida.' } });
+    const bruto = aplicarParticipantes({ honorarioPct: HONORARIO_PCT_PADRAO, ...entrada, etapa }, null, entrada);
+    let op = normOportunidade(bruto);
+    op.historico = [];
+    aplicarEtapa(op, etapa, null, entrada.probabilidade);
+    op.titulo = tituloAuto(op);
+    op = normOportunidade(op);
+    exigirValido(validarOportunidade(op));
+    const collPath = `carteiras/${uid}/oportunidades`;
+    const nid = novoId(collPath);
+    await escrever(`${collPath}/${nid}`, 'set', { ...op, ...carimboNovo() });
+    return nid;
+  }
+
+  const item = exigir(acharOportunidade(id), 'Oportunidade');
+  const base = normOportunidade(item);
+  if (entrada.empresaId !== undefined && entrada.empresaId !== base.empresaId) {
+    const emp = acharEmpresa(entrada.empresaId);
+    if (!emp || emp._carteira !== item._carteira) {
+      throw new ErroCRM('validacao', 'A empresa deve ser da mesma carteira.', { campos: { empresaId: 'A empresa deve ser da mesma carteira.' } });
+    }
+  }
+  const bruto = aplicarParticipantes({ ...base, ...entrada }, base, entrada);
+  const etapaNova = str(bruto.etapa) || base.etapa;
+  if (!ETAPA_POR_ID[etapaNova]) throw new ErroCRM('validacao', 'Etapa inválida.', { campos: { etapa: 'Etapa inválida.' } });
+  if (base.etapa === 'ganho' && etapaNova !== 'ganho' && !_me.isOwner) throw erroGanho('reabrir');
+  let op = normOportunidade(bruto);
+  let probInf = entrada.probabilidade;
+  if (etapaNova !== base.etapa && probInf !== undefined && parseNumero(probInf) === base.probabilidade) probInf = undefined;
+  op.historico = base.historico;
+  op.etapaEm = base.etapaEm;
+  aplicarEtapa(op, etapaNova, base.etapa, probInf);
+  op.titulo = tituloAuto(op);
+  op = normOportunidade(op);
+  exigirValido(validarOportunidade(op));
+  const payload = diferencas(item, op, CAMPOS_OPORTUNIDADE);
+  if (Object.keys(payload).length) await escrever(item._path, 'update', { ...payload, ...carimboEdicao() });
+  return id;
+}
+
+export async function mudarEtapa(opId, etapa, extras = {}) {
+  guardaDados();
+  const item = exigir(acharOportunidade(opId), 'Oportunidade');
+  if (!ETAPA_POR_ID[etapa]) throw new ErroCRM('validacao', 'Etapa inválida.', { campos: { etapa: 'Etapa inválida.' } });
+  if (item.etapa === 'ganho' && etapa !== 'ganho' && !_me.isOwner) throw erroGanho('reabrir');
+  const ex = semInternos(extras);
+  for (const k of ['etapa', 'etapaEm', 'historico', 'empresaId']) delete ex[k];
+  const base = normOportunidade(item);
+  for (const k of CALCULADOS_OP) delete ex[k];
+  const bruto = aplicarParticipantes({ ...base, ...ex }, base, ex);
+  let op = normOportunidade(bruto);
+  op.historico = base.historico;
+  op.etapaEm = base.etapaEm;
+  aplicarEtapa(op, etapa, base.etapa, ex.probabilidade);
+  op = normOportunidade(op);
+  exigirValido(validarOportunidade(op));
+  const payload = diferencas(item, op, CAMPOS_OPORTUNIDADE);
+  if (Object.keys(payload).length) await escrever(item._path, 'update', { ...payload, ...carimboEdicao() });
+  return opId;
+}
+
+export async function excluirOportunidade(id) {
+  guardaDados();
+  const item = exigir(acharOportunidade(id), 'Oportunidade');
+  if (item.etapa === 'ganho' && !_me.isOwner) throw erroGanho('excluir');
+  const vis = STORE.visitas.filter((v) => v._carteira === item._carteira && v.oportunidadeId === id);
+  for (const v of vis) await escrever(v._path, 'update', { oportunidadeId: null, ...carimboEdicao() });
+  await escrever(item._path, 'delete');
+  return id;
+}
+
+// ============================================================ CRUD visita
+function checarOportunidadeDaVisita(v, uid) {
+  if (!v.oportunidadeId) return null;
+  const op = acharOportunidade(v.oportunidadeId);
+  if (!op || op._carteira !== uid || op.empresaId !== v.empresaId) {
+    throw new ErroCRM('validacao', 'A oportunidade deve ser da mesma empresa.', { campos: { oportunidadeId: 'A oportunidade deve ser da mesma empresa.' } });
+  }
+  return op;
+}
+
+// Efeito de uma visita Realizada sobre a oportunidade vinculada (usado por concluirVisita e salvarVisita — N-1):
+// copia o próximo passo para proximaAcao/proximaAcaoData e, se `avancar` e a etapa tem ordem < 3, move para visita_realizada.
+async function propagarRealizada(v, uid, avancar) {
+  if (!v.oportunidadeId) return;
+  const op = acharOportunidade(v.oportunidadeId);
+  if (!op || op._carteira !== uid) return;
+  const ordem = ETAPA_POR_ID[op.etapa]?.ordem ?? 99;
+  const etapa = (avancar && ordem < 3) ? 'visita_realizada' : op.etapa;
+  await mudarEtapa(op._id, etapa, { proximaAcao: v.proximoPasso, proximaAcaoData: v.proximoPassoData });
+}
+
+// DECISÃO (N-1): salvarVisita com status "Realizada" (criação ou transição) aplica o mesmo efeito de concluirVisita;
+// `dados.avancarOportunidade` (padrão true) controla o avanço da etapa. Na criação Realizada, a oportunidade em
+// prospecção vai direto para visita_realizada (não para visita_agendada).
+export async function salvarVisita(dados, id = null) {
+  guardaDados();
+  const avancar = dados?.avancarOportunidade !== false;
+  const entrada = semInternos(dados);
+  delete entrada.reagendadaPara; delete entrada.avancarOportunidade;
+  if (!id) {
+    const emp = acharEmpresa(entrada.empresaId);
+    if (!emp) throw new ErroCRM('validacao', 'Escolha a empresa.', { campos: { empresaId: 'Escolha a empresa.' } });
+    exigir(emp, 'Empresa');
+    const uid = emp._carteira;
+    const v = normVisita(entrada);
+    exigirValido(validarVisita(v));
+    const op = checarOportunidadeDaVisita(v, uid);
+    const collPath = `carteiras/${uid}/visitas`;
+    const nid = novoId(collPath);
+    await escrever(`${collPath}/${nid}`, 'set', { ...v, ...carimboNovo() });
+    if (v.status === 'Realizada') await propagarRealizada(v, uid, avancar);
+    else if (op && op.etapa === 'prospeccao' && v.status === 'Agendada') {
+      try { await mudarEtapa(op._id, 'visita_agendada'); } catch (e) { /* visita já salva */ }
+    }
+    return nid;
+  }
+  const item = exigir(acharVisita(id), 'Visita');
+  const base = normVisita(item);
+  if (entrada.empresaId !== undefined && entrada.empresaId !== base.empresaId) {
+    const emp = acharEmpresa(entrada.empresaId);
+    if (!emp || emp._carteira !== item._carteira) {
+      throw new ErroCRM('validacao', 'A empresa deve ser da mesma carteira.', { campos: { empresaId: 'A empresa deve ser da mesma carteira.' } });
+    }
+  }
+  const v = normVisita({ ...base, ...entrada });
+  exigirValido(validarVisita(v));
+  checarOportunidadeDaVisita(v, item._carteira);
+  const payload = diferencas(item, v, CAMPOS_VISITA);
+  if (Object.keys(payload).length) await escrever(item._path, 'update', { ...payload, ...carimboEdicao() });
+  if (v.status === 'Realizada' && base.status !== 'Realizada') await propagarRealizada(v, item._carteira, avancar);
+  return id;
+}
+
+export async function excluirVisita(id) {
+  guardaDados();
+  const item = exigir(acharVisita(id), 'Visita');
+  await escrever(item._path, 'delete');
+  return id;
+}
+
+export async function concluirVisita(id, { resultado, proximoPasso, proximoPassoData, avancarOportunidade = false } = {}) {
+  guardaDados();
+  const item = exigir(acharVisita(id), 'Visita');
+  const v = normVisita({ ...item, status: 'Realizada', resultado, proximoPasso, proximoPassoData });
+  const r = validarVisita(v);
+  exigirValido(r);
+  await escrever(item._path, 'update', {
+    status: 'Realizada', resultado: v.resultado, proximoPasso: v.proximoPasso, proximoPassoData: v.proximoPassoData, ...carimboEdicao(),
+  });
+  await propagarRealizada(v, item._carteira, avancarOportunidade);
+  return id;
+}
+
+export async function cancelarVisita(id, motivoCancelamento = '') {
+  guardaDados();
+  const item = exigir(acharVisita(id), 'Visita');
+  await escrever(item._path, 'update', { status: 'Cancelada', motivoCancelamento: str(motivoCancelamento, 200), ...carimboEdicao() });
+  return id;
+}
+
+export async function reagendarVisita(id, { data, hora = '' } = {}) {
+  guardaDados();
+  const item = exigir(acharVisita(id), 'Visita');
+  const nova = {
+    empresaId: item.empresaId, oportunidadeId: item.oportunidadeId || null, tipo: item.tipo || 'Presencial',
+    objetivo: item.objetivo || '', local: item.local || '', data, hora: hora || '', status: 'Agendada',
+  };
+  exigirValido(validarVisita(nova));
+  const nid = await salvarVisita(nova);
+  await escrever(item._path, 'update', { status: 'Reagendada', reagendadaPara: nid, ...carimboEdicao() });
+  return nid;
+}
+
+// ============================================================ CRUD parceiro
+export async function salvarParceiro(dados, id = null) {
+  guardaDados();
+  const entrada = semInternos(dados);
+  const checarPai = (p, idProprio) => {
+    if (!p.parceiroPaiId) return;
+    const pai = acharParceiro(p.parceiroPaiId);
+    const msg = p.parceiroPaiId === idProprio ? 'O subparceiro não pode ser pai dele mesmo.'
+      : (!pai ? 'Parceiro principal não encontrado.' : (categoriaParceiro(pai) !== 'parceiro' ? 'O principal deve ser da categoria Parceiro.' : ''));
+    if (msg) throw new ErroCRM('validacao', msg, { campos: { parceiroPaiId: msg } });
+  };
+  if (!id) {
+    const p = normParceiro(entrada);
+    exigirValido(validarParceiro(entrada));
+    checarPai(p, null);
+    const nid = novoId('parceiros');
+    await escrever(`parceiros/${nid}`, 'set', { ...p, ...carimboNovo() });
+    return nid;
+  }
+  const item = exigir(acharParceiro(id), 'Parceiro');
+  const mesclado = { ...normParceiro(item), ...entrada };
+  const p = normParceiro(mesclado);
+  exigirValido(validarParceiro(mesclado));
+  checarPai(p, id);
+  const payload = diferencas(item, p, CAMPOS_PARCEIRO);
+  if (Object.keys(payload).length) await escrever(item._path, 'update', { ...payload, ...carimboEdicao() });
+  return id;
+}
+
+// Vínculos de um parceiro no STORE: oportunidades em QUALQUER papel, empresas (origem) e subparceiros ligados a ele.
+export function vinculosParceiro(id) {
+  return {
+    oportunidades: STORE.oportunidades.filter((o) => PAPEIS_OPORTUNIDADE.some((pp) => o[pp.campoId] === id)).length,
+    empresas: STORE.empresas.filter((e) => e.parceiroOrigemId === id).length,
+    subparceiros: STORE.parceiros.filter((p) => p._id !== id && p.parceiroPaiId === id).length,
+  };
+}
+export async function excluirParceiro(id) {
+  guardaDados();
+  if (!_me.isOwner) throw new ErroCRM('sem_permissao', 'Só o gestor pode excluir parceiros; use Inativar.', { motivo: 'parceiro_so_gestor' });
+  const item = exigir(acharParceiro(id), 'Parceiro');
+  const v = vinculosParceiro(id);
+  if (v.oportunidades || v.empresas || v.subparceiros) {
+    throw new ErroCRM('tem_vinculos', 'Parceiro em uso. Inative-o em vez de excluir.', { ...v, visitas: 0 });
+  }
+  await escrever(item._path, 'delete');
+  return id;
+}
+
+const caminhoDelegacoes = (uid) => `delegacoes/${uid}/itens`;
+// ============================================================ delegações (tarefas) — E2
+export const PRIORIDADES_DELEGACAO = ['normal', 'alta'];
+export const STATUS_DELEGACAO = ['aberta', 'concluida', 'cancelada'];
+const CAMPOS_DELEGACAO = ['titulo', 'descricao', 'empresaId', 'oportunidadeId', 'prazo', 'prioridade', 'status', 'concluidaEm', 'concluidaPor',
+  'comentarioConclusao', 'canceladaEm'];
+function normDelegacao(d) {
+  d = d || {};
+  return {
+    titulo: str(d.titulo, 120),
+    descricao: str(d.descricao, 2000),
+    empresaId: idOuNull(d.empresaId),
+    oportunidadeId: idOuNull(d.oportunidadeId),
+    prazo: str(d.prazo),
+    prioridade: PRIORIDADES_DELEGACAO.includes(d.prioridade) ? d.prioridade : 'normal',
+    status: STATUS_DELEGACAO.includes(d.status) ? d.status : 'aberta',
+    concluidaEm: str(d.concluidaEm),
+    concluidaPor: idOuNull(d.concluidaPor),
+    comentarioConclusao: str(d.comentarioConclusao, 1000),
+    canceladaEm: str(d.canceladaEm),
+  };
+}
+export function validarDelegacao(dd) {
+  const d = normDelegacao(dd);
+  const erros = {};
+  if (!d.titulo) erros.titulo = 'Informe o que deve ser feito.';
+  if (!d.prazo) erros.prazo = 'Informe o prazo.';
+  else if (!diaValido(d.prazo)) erros.prazo = 'Data inválida.';
+  if (dd && dd.prioridade && !PRIORIDADES_DELEGACAO.includes(dd.prioridade)) erros.prioridade = 'Prioridade inválida.';
+  return resultado(erros);
+}
+const acharDelegacao = (id) => STORE.delegacoes.find((d) => d._id === id) || null;
+function checarVinculosDelegacao(d, uid) {
+  if (d.empresaId) {
+    const e = acharEmpresa(d.empresaId);
+    if (!e || e._carteira !== uid) throw new ErroCRM('validacao', 'A empresa deve ser da carteira do executivo.', { campos: { empresaId: 'A empresa deve ser da carteira do executivo.' } });
+  }
+  if (d.oportunidadeId) {
+    const o = acharOportunidade(d.oportunidadeId);
+    if (!o || o._carteira !== uid || (d.empresaId && o.empresaId !== d.empresaId)) {
+      throw new ErroCRM('validacao', 'A oportunidade deve ser da mesma carteira/empresa.', { campos: { oportunidadeId: 'A oportunidade deve ser da mesma carteira/empresa.' } });
+    }
+  }
+}
+function exigirDelegador() {
+  guardaEscrita();
+  if (!verTudo()) throw new ErroCRM('sem_permissao', 'Só o gestor e a assistente delegam tarefas.', { motivo: 'delegar_so_gestor_assistente' });
+}
+function exigirDelegacao(id) {
+  const d = acharDelegacao(id);
+  if (!d) throw new ErroCRM('nao_encontrado', 'Tarefa não encontrada.');
+  return d;
+}
+export async function criarDelegacao(dados, { carteira = null } = {}) {
+  exigirDelegador();
+  const uid = carteira || dados?.carteira || null;
+  if (!uid) throw new ErroCRM('validacao', 'Escolha o executivo.', { campos: { carteira: 'Escolha o executivo.' } });
+  if (!_tab.carteiras.has(uid)) throw new ErroCRM('nao_encontrado', 'Carteira não encontrada.');
+  const entrada = semInternos(dados);
+  for (const k of ['status', 'concluidaEm', 'concluidaPor', 'comentarioConclusao', 'canceladaEm', 'carteira']) delete entrada[k];
+  const d = normDelegacao(entrada);
+  exigirValido(validarDelegacao(entrada));
+  checarVinculosDelegacao(d, uid);
+  const coll = caminhoDelegacoes(uid);
+  const nid = novoId(coll);
+  await escrever(`${coll}/${nid}`, 'set', { ...d, status: 'aberta', ...carimboNovo() });
+  return nid;
+}
+export async function salvarDelegacao(dados, id = null) {
+  if (!id) return criarDelegacao(dados, { carteira: dados?.carteira || null });
+  exigirDelegador();
+  const item = exigirDelegacao(id);
+  const entrada = semInternos(dados);
+  for (const k of ['status', 'concluidaEm', 'concluidaPor', 'comentarioConclusao', 'canceladaEm', 'carteira']) delete entrada[k];
+  const mesclado = { ...normDelegacao(item), ...entrada };
+  const d = normDelegacao(mesclado);
+  exigirValido(validarDelegacao(mesclado));
+  checarVinculosDelegacao(d, item._carteira);
+  const payload = diferencas(item, d, CAMPOS_DELEGACAO);
+  if (Object.keys(payload).length) await escrever(item._path, 'update', { ...payload, ...carimboEdicao() });
+  return id;
+}
+export async function concluirDelegacao(id, comentario = '') {
+  guardaEscrita();
+  if (ehAssistente()) throw ERRO_ASSISTENTE();
+  const item = exigirDelegacao(id);
+  if (!_me.isOwner && item._carteira !== _me.id) throw new ErroCRM('sem_permissao', 'Esta tarefa não é sua.');
+  if (item.status !== 'aberta') throw new ErroCRM('validacao', 'A tarefa não está aberta.', { campos: { status: 'A tarefa não está aberta.' } });
+  await escrever(item._path, 'update', { status: 'concluida', concluidaEm: agoraISO(), concluidaPor: _me.id, comentarioConclusao: str(comentario, 1000), ...carimboEdicao() });
+  return id;
+}
+export async function cancelarDelegacao(id) {
+  exigirDelegador();
+  const item = exigirDelegacao(id);
+  if (item.status !== 'aberta') throw new ErroCRM('validacao', 'A tarefa não está aberta.', { campos: { status: 'A tarefa não está aberta.' } });
+  await escrever(item._path, 'update', { status: 'cancelada', canceladaEm: agoraISO(), ...carimboEdicao() });
+  return id;
+}
+export async function excluirDelegacao(id) {
+  guardaEscrita();
+  if (!_me.isOwner) throw new ErroCRM('sem_permissao', 'Só o gestor exclui tarefas; use Cancelar.', { motivo: 'excluir_tarefa_so_gestor' });
+  const item = exigirDelegacao(id);
+  await escrever(item._path, 'delete');
+  return id;
+}
+// Pura: tarefas abertas com prazo < hoje (ordem: mais atrasada primeiro). Opcional: filtrar por executivo.
+export function tarefasVencidas(store, hoje, { executivo = null } = {}) {
+  const lista = (store && store.delegacoes) || [];
+  return lista
+    .filter((d) => d && d.status === 'aberta' && d.prazo && d.prazo < hoje && (!executivo || d._carteira === executivo))
+    .map((d) => ({ ...d, diasAtraso: diasEntre(d.prazo, hoje) }))
+    .sort((a, b) => b.diasAtraso - a.diasAtraso || String(a.titulo).localeCompare(String(b.titulo), 'pt-BR'));
+}
+
+// ============================================================ carteiras gerenciadas (D) — só o gestor
+function exigirGestor(acao) {
+  guardaDados();
+  if (!_me.isOwner) throw new ErroCRM('sem_permissao', `Só o gestor pode ${acao}.`, { motivo: 'carteira_so_gestor' });
+}
+function exigirGerenciada(uid) {
+  const c = _tab.carteiras.get(uid);
+  if (!c) throw new ErroCRM('nao_encontrado', 'Carteira não encontrada.');
+  if (!c.gerenciada) throw new ErroCRM('sem_permissao', 'Esta ação vale só para carteiras gerenciadas (sem login).');
+  return c;
+}
+export async function criarCarteiraGerenciada(nome, tipo = 'executivo') {
+  exigirGestor('criar carteiras');
+  const n = str(nome, 60);
+  const erros = {};
+  if (!n) erros.nome = 'Informe o nome.';
+  if (!TIPOS_CARTEIRA_GERENCIADA.some((t) => t.id === tipo)) erros.tipo = 'Tipo inválido.';
+  if (Object.keys(erros).length) throw new ErroCRM('validacao', 'Confira os campos destacados.', { campos: erros });
+  const uid = novoId();
+  await escrever(`carteiras/${uid}`, 'set', { gerenciada: true, nome: n, tipo, ativo: true, apelido: '' });
+  return uid;
+}
+export async function renomearCarteiraGerenciada(uid, nome) {
+  exigirGestor('renomear carteiras');
+  exigirGerenciada(uid);
+  const n = str(nome, 60);
+  if (!n) throw new ErroCRM('validacao', 'Informe o nome.', { campos: { nome: 'Informe o nome.' } });
+  await escrever(`carteiras/${uid}`, 'update', { nome: n, apelido: '' });
+  return uid;
+}
+export async function desativarCarteiraGerenciada(uid, ativo = false) {
+  exigirGestor('desativar carteiras');
+  exigirGerenciada(uid);
+  await escrever(`carteiras/${uid}`, 'update', { ativo: ativo === true });
+  return uid;
+}
+export async function excluirCarteiraGerenciada(uid) {
+  exigirGestor('excluir carteiras');
+  exigirGerenciada(uid);
+  const n = {
+    empresas: STORE.empresas.filter((e) => e._carteira === uid).length,
+    oportunidades: STORE.oportunidades.filter((o) => o._carteira === uid).length,
+    visitas: STORE.visitas.filter((v) => v._carteira === uid).length,
+  };
+  if (n.empresas || n.oportunidades || n.visitas) {
+    throw new ErroCRM('tem_vinculos', 'A carteira tem registros; desative-a em vez de excluir.', n);
+  }
+  await escrever(`carteiras/${uid}`, 'delete');
+  for (const [id, d] of _tab.delegacoes) if (d._carteira === uid) _tab.delegacoes.delete(id); // banco apaga em cascata
+  reconstruir('delegacoes');
+  return uid;
+}
+
+// ============================================================ listas de prospecção (G)
+export const COLUNAS_LISTA = ['cnpj', 'razaoSocial', 'nomeFantasia', 'matrizFilial', 'cnae', 'cnaeDescricao', 'porte',
+  'municipio', 'uf', 'telefone', 'email', 'regimeTributario', 'anoRegime'];
+const _cacheMunicipio = new Map();   // `${listaId}|${municipio}` -> [itens]
+let _listaAberta = null;
+const normMun = (m) => str(m).toUpperCase();
+function exigirListas() {
+  if (!_sb || !_me) throw new ErroCRM('sem_permissao', 'Sem acesso aos dados.');
+  if (!verTudo()) throw new ErroCRM('sem_permissao', 'Listas de prospecção: só gestor e assistente.', { motivo: 'listas_so_gestor_assistente' });
+}
+export function podeVerListas() { return verTudo(); }
+export function podeDistribuirLista() { return !!(_me && _me.isOwner); }
+function itemDeLinhaLista(row) {
+  const o = {};
+  for (const c of COLUNAS_LISTA) { const v = row[snake(c)]; o[c] = (v === null || v === undefined) ? '' : v; }
+  o.cnpj = normalizarCnpj(o.cnpj);
+  o.anoRegime = numOuNull(row.ano_regime);
+  return o;
+}
+function itemStatus(listaId, row) {
+  return { _id: row.cnpj, _path: `listas/${listaId}/status/${row.cnpj}`, _carteira: null, status: row.status, carteira: row.carteira_id || null,
+    empresaId: row.empresa_id || null, em: row.em || '', por: row.por || null, motivo: row.motivo || '' };
+}
+async function carregarStatusLista(listaId) {
+  const linhas = await selecionarTudo('listas_status', { lista_id: listaId }, 'cnpj');
+  if (_listaAberta !== listaId) return;
+  _listaStatus.clear();
+  for (const row of linhas) _listaStatus.set(row.cnpj, itemStatus(listaId, row));
+  reconstruir('listaStatus');
+}
+// Abre a lista: carrega e acompanha (realtime) os status dela. Só uma lista aberta por vez.
+export function abrirLista(listaId) {
+  exigirListas();
+  if (_listaAberta === listaId) return;
+  fecharLista();
+  _listaAberta = listaId || null;
+  if (!_listaAberta) { reconstruir('listaStatus'); return; }
+  const id = _listaAberta, ger = _geracao;
+  _canalLista = _sb.channel('lista-' + id + '-' + ger)
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'listas_status', filter: `lista_id=eq.${id}` }, (p) => {
+      if (ger !== _geracao || _listaAberta !== id) return;
+      const tipo = p.eventType || p.type;
+      if (tipo === 'DELETE') { if (_listaStatus.delete(p.old?.cnpj)) reconstruir('listaStatus'); }
+      else if (p.new) { _listaStatus.set(p.new.cnpj, itemStatus(id, p.new)); reconstruir('listaStatus'); }
+    })
+    .subscribe();
+  carregarStatusLista(id).catch((e) => traduzirErro(e));
+}
+export function fecharLista() {
+  if (_canalLista) { try { _sb.removeChannel(_canalLista); } catch (e) { /* ok */ } _canalLista = null; }
+  _listaAberta = null;
+  if (_listaStatus.size) { _listaStatus.clear(); reconstruir('listaStatus'); }
+}
+export function listaAberta() { return _listaAberta; }
+export function statusNaLista(cnpj) {
+  const c = normalizarCnpj(cnpj);
+  return _listaStatus.get(c) || null;
+}
+// Lê as empresas de um município da lista (paginado no servidor; cache em memória).
+export async function carregarMunicipio(listaId, municipio, { forcar = false } = {}) {
+  exigirListas();
+  const mun = normMun(municipio);
+  const chave = `${listaId}|${mun}`;
+  if (!forcar && _cacheMunicipio.has(chave)) return _cacheMunicipio.get(chave);
+  let linhas;
+  try { linhas = await selecionarTudo('listas_empresas', { lista_id: listaId, municipio: mun }, 'cnpj'); } catch (e) { throw traduzirErro(e); }
+  const itens = linhas.map(itemDeLinhaLista);
+  _cacheMunicipio.set(chave, itens);
+  return itens;
+}
+export function limparCacheListas() { _cacheMunicipio.clear(); }
+// Municípios da lista com contagens: [{uf, municipio, total, distribuidas, descartadas, livres}]
+export async function municipiosDaLista(listaId) {
+  exigirListas();
+  const d = await rpc('municipios_lista', { p_lista: listaId }, { escrita: false });
+  return (d || []).map((r) => {
+    const total = Number(r.total) || 0, dist = Number(r.distribuidas) || 0, desc = Number(r.descartadas) || 0;
+    return { uf: r.uf || '', municipio: r.municipio || '', total, distribuidas: dist, descartadas: desc, livres: total - dist - desc };
+  });
+}
+// Busca filtrada no servidor (estado inteiro sem baixar tudo).
+// filtros: { uf, municipio, regimes:[...], porte, cnae (prefixo), matrizFilial, texto (nome/CNPJ), status: 'livre'|'distribuida'|'descartada' }
+// -> { total, itens:[{...COLUNAS_LISTA, status, carteira}] }
+export async function buscarNaLista(listaId, filtros = {}, { pagina = 0, porPagina = 50 } = {}) {
+  exigirListas();
+  const f = filtros || {};
+  const regs = Array.isArray(f.regimes) ? f.regimes.filter(Boolean) : (f.regime ? [f.regime] : null);
+  const d = await rpc('buscar_lista', {
+    p_lista: listaId, p_uf: str(f.uf).toUpperCase() || null, p_municipio: f.municipio ? normMun(f.municipio) : null,
+    p_regimes: regs && regs.length ? regs : null, p_porte: str(f.porte) || null, p_cnae: normalizarCnpj(f.cnae) || null,
+    p_matriz_filial: str(f.matrizFilial) || null, p_texto: str(f.texto) || null, p_status: str(f.status) || null,
+    p_limite: Math.min(Math.max(Number(porPagina) || 50, 1), 500), p_offset: Math.max(Number(pagina) || 0, 0) * (Math.min(Math.max(Number(porPagina) || 50, 1), 500)),
+  }, { escrita: false });
+  return { total: Number(d?.total) || 0, itens: (d?.itens || []).map((r) => ({ ...itemDeLinhaLista(r), status: r.status || 'livre', carteira: r.carteira_id || null })) };
+}
+export async function indicadoresListaServidor(listaId) {
+  exigirListas();
+  const d = await rpc('indicadores_lista', { p_lista: listaId }, { escrita: false }) || {};
+  return { total: Number(d.total) || 0, distribuidas: Number(d.distribuidas) || 0, descartadas: Number(d.descartadas) || 0,
+    comProposta: Number(d.comProposta) || 0, contratos: Number(d.contratos) || 0, honorarioFechado: round2(d.honorarioFechado),
+    mensalFechado: round2(d.mensalFechado), porExecutivo: d.porExecutivo || {} };
+}
+// Distribui CNPJs da lista para a carteira (gestor). Em lotes de 100 (cada CNPJ é atômico no banco); pula conflitos.
+// -> { criadas:[{cnpj, empresaId, oportunidadeId}], puladas:[{cnpj, motivo, uid?, executivo?}], interrompido:code|null }
+export async function distribuirDaLista(listaId, cnpjs, carteira, { tese = 'Revisão geral', onProgresso = null } = {}) {
+  guardaDados();
+  if (!_me.isOwner) throw new ErroCRM('sem_permissao', 'Só o gestor distribui empresas das listas.', { motivo: 'listas_so_gestor' });
+  if (!carteira || !_tab.carteiras.has(carteira)) throw new ErroCRM('validacao', 'Escolha o executivo.', { campos: { carteira: 'Escolha o executivo.' } });
+  if (!TESES.includes(tese)) throw new ErroCRM('validacao', 'Tese inválida.', { campos: { tese: 'Tese inválida.' } });
+  const lista = [...new Set((cnpjs || []).map(normalizarCnpj))];
+  const criadas = [], puladas = [];
+  let interrompido = null;
+  const LOTE = 100;
+  for (let i = 0; i < lista.length; i += LOTE) {
+    const parte = lista.slice(i, i + LOTE);
+    try {
+      guardaEscrita();
+      const d = await rpc('distribuir_da_lista', { p_lista: listaId, p_cnpjs: parte, p_carteira: carteira, p_tese: tese });
+      for (const c of d?.criadas || []) criadas.push({ cnpj: c.cnpj, empresaId: c.empresaId, oportunidadeId: c.oportunidadeId });
+      for (const p of d?.puladas || []) puladas.push({ ...p, ...(p.uid ? { executivo: nomeExecutivo(p.uid) } : {}) });
+    } catch (e) {
+      const err = e instanceof ErroCRM ? e : traduzirErro(e, { escrita: true });
+      interrompido = err.code;
+      puladas.push(...lista.slice(i).map((c, k) => ({ cnpj: c, motivo: k === 0 ? 'interrompido: ' + err.message : 'interrompido' })));
+      break;
+    }
+    if (typeof onProgresso === 'function') {
+      try { onProgresso({ feitas: Math.min(i + LOTE, lista.length), total: lista.length, criadas: criadas.length, puladas: puladas.length }); } catch (e) { /* UI */ }
+    }
+  }
+  if (criadas.length) {
+    try { await Promise.all([recarregarTabela('empresas'), recarregarTabela('oportunidades')]); } catch (e) { /* realtime traz */ }
+    if (_listaAberta === listaId) carregarStatusLista(listaId).catch(() => {});
+  }
+  return { criadas, puladas, interrompido };
+}
+// Descarta CNPJs da lista (gestor). Não mexe nos já distribuídos. -> { descartadas:n, puladas:[{cnpj,motivo}] }
+export async function descartarDaLista(listaId, cnpjs, { motivo = '' } = {}) {
+  guardaDados();
+  if (!_me.isOwner) throw new ErroCRM('sem_permissao', 'Só o gestor descarta empresas das listas.', { motivo: 'listas_so_gestor' });
+  const lista = [...new Set((cnpjs || []).map(normalizarCnpj))];
+  const invalidos = lista.filter((c) => !validarCnpj(c));
+  const d = await rpc('descartar_da_lista', { p_lista: listaId, p_cnpjs: lista.filter(validarCnpj), p_motivo: str(motivo, 200) });
+  if (_listaAberta === listaId) carregarStatusLista(listaId).catch(() => {});
+  return { descartadas: Number(d?.descartadas) || 0, puladas: [...invalidos.map((c) => ({ cnpj: c, motivo: 'cnpj_invalido' })), ...(d?.puladas || [])] };
+}
+export async function reativarDaLista(listaId, cnpjs) {
+  guardaDados();
+  if (!_me.isOwner) throw new ErroCRM('sem_permissao', 'Só o gestor gerencia as listas.', { motivo: 'listas_so_gestor' });
+  const n = await rpc('reativar_da_lista', { p_lista: listaId, p_cnpjs: [...new Set((cnpjs || []).map(normalizarCnpj))] });
+  if (_listaAberta === listaId) carregarStatusLista(listaId).catch(() => {});
+  return Number(n) || 0;
+}
+// Pura: indicadores da lista cruzando empresas com origemListaId (mesma da Fase 1).
+export function indicadoresLista(store, listaId) {
+  const st = store || {};
+  const meta = (st.listas || []).find((l) => l._id === listaId) || {};
+  const emps = (st.empresas || []).filter((e) => e.origemListaId === listaId);
+  const ids = new Set(emps.map((e) => `${e._carteira}|${e._id}`));
+  const ops = (st.oportunidades || []).filter((o) => ids.has(`${o._carteira}|${o.empresaId}`));
+  const empresasCom = (f) => new Set(ops.filter(f).map((o) => `${o._carteira}|${o.empresaId}`)).size;
+  const viuProposta = (o) => (ETAPA_POR_ID[o.etapa]?.ordem >= 5 && o.etapa !== 'perdido') || (o.historico || []).some((h) => h.etapa === 'proposta');
+  const ganhos = ops.filter((o) => o.etapa === 'ganho');
+  const porExecutivo = {};
+  for (const e of emps) porExecutivo[e._carteira] = (porExecutivo[e._carteira] || 0) + 1;
+  const statusLista = (st.listaStatus || []).filter((x) => x._path && x._path.startsWith(`listas/${listaId}/status/`));
+  return {
+    total: Number(meta.total) || 0,
+    distribuidas: emps.length,
+    descartadas: statusLista.filter((x) => x.status === 'descartada').length,
+    comProposta: empresasCom(viuProposta),
+    contratos: ganhos.length,
+    honorarioFechado: round2(ganhos.reduce((a, o) => a + (Number(o.honorarioEstimado) || 0), 0)),
+    mensalFechado: round2(ganhos.reduce((a, o) => a + (Number(o.valorMensal) || 0), 0)),
+    porExecutivo,
+  };
+}
