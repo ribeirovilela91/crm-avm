@@ -557,7 +557,7 @@ function camposParaEtapa(o, alvo) {
 async function moverEtapa(opId, alvo) {
   const o = oport(opId);
   if (!o || o.etapa === alvo) return;
-  if (o.etapa === 'ganho' && !podeReabrir()) { aviso('Contrato fechado', 'Só o gestor pode tirar um contrato da etapa "Fechado – ganho".'); return; }
+  if (o.etapa === 'ganho' && !podeReabrir()) { aviso('Contrato fechado', 'Só o gestor pode tirar um contrato da etapa "Fechamento – ganho".'); return; }
   const prob = alvo === 'ganho' ? 100 : alvo === 'perdido' ? 0 : etapa(alvo).prob;
   const cand = { ...o, etapa: alvo, probabilidade: prob };
   const precisa = alvo === 'ganho' || alvo === 'perdido' || !D.validarOportunidade(cand).ok;
@@ -1545,7 +1545,7 @@ function cartaoOp(o, prox) {
   const sub = [o.titulo && o.titulo !== nomeEmp(o.empresaId) && !o.titulo.startsWith(o.tese + ' – ') ? o.titulo : o.tese, (gestor() && !exec()) ? nomeExec(o._carteira) : ''].filter(Boolean).join(' · ');
   let quando = null;
   if (o.etapa === 'ganho' && o.dataFechamento) quando = el('span', { class: 'quando' }, ico('trofeu'), D.fmtData(o.dataFechamento).slice(0, 5));
-  else if (o.etapa === 'perdido') quando = el('span', { class: 'quando' }, o.motivoPerda ? o.motivoPerda : '');
+  else if (o.etapa === 'perdido') quando = el('span', { class: 'quando motivo', title: o.motivoPerda || '' }, o.motivoPerda ? o.motivoPerda : '');
   else if (o.proximaAcaoData) quando = el('span', { class: 'quando' + (o.proximaAcaoData < h ? ' atr' : ''), title: 'Próxima ação: ' + (o.proximaAcao || '') }, ico('relogio'), D.fmtData(o.proximaAcaoData).slice(0, 5));
   else if (aberta) quando = el('span', { class: 'quando', title: 'Sem próxima ação' }, ico('relogio'), 'sem ação');
   const c = el('article', { class: 'cartao', draggable: pode && S.st.estado === 'pronto' && !travado, dataset: { id: o._id } },

@@ -11,9 +11,9 @@
   --shadow:0 1px 2px rgba(16,24,40,.05);--shadow-lg:0 12px 32px rgba(16,24,40,.14),0 2px 6px rgba(16,24,40,.06);
   --r:12px;--r-sm:8px;--side:248px;
   /* cores das etapas do funil */
-  --et-prospeccao:light-dark(#64748b,#94a3b8);--et-visita_agendada:light-dark(#0284c7,#5ab8ec);--et-visita_realizada:light-dark(#0d9488,#4fd1c5);
-  --et-levantamento:light-dark(#7c3aed,#b197fc);--et-proposta:light-dark(#c2780a,#f2b765);--et-negociacao:light-dark(#dd5a12,#ff9a5c);
-  --et-contrato:light-dark(#4f46e5,#a5a0ff);--et-ganho:light-dark(#15803d,#6fd69a);--et-perdido:light-dark(#b91c1c,#ff8f85)}
+  --et-prospeccao:light-dark(#64748b,#94a3b8);--et-primeiro_contato:light-dark(#0284c7,#5ab8ec);--et-aguardando_material:light-dark(#0d9488,#4fd1c5);
+  --et-aguardando_calculo:light-dark(#7c3aed,#b197fc);--et-calculo_pronto:light-dark(#4f46e5,#a5a0ff);--et-apresentacao:light-dark(#c2780a,#f2b765);
+  --et-negociacao:light-dark(#dd5a12,#ff9a5c);--et-ganho:light-dark(#15803d,#6fd69a);--et-perdido:light-dark(#b91c1c,#ff8f85)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 [hidden]{display:none!important}
@@ -541,6 +541,7 @@ tbody tr.click{cursor:pointer}tbody tr.click:hover{background:var(--surf2)}
 .kwrap.mais-dir .kseta.dir,.kwrap.mais-esq .kseta.esq{display:grid}
 @media (max-width:760px){.kseta,.kseta.dir,.kseta.esq{display:none!important}.col{flex-basis:80vw}}
 .cartao .rod .pchip{flex:0 1 auto}.cartao .rod .quando{flex:none}
+.cartao .rod .quando.motivo{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .veu-painel{position:fixed;top:0;bottom:0;right:0;left:var(--side);background:rgba(15,23,30,.32);z-index:29;animation:fade .12s}
 @media (max-width:760px){.veu-painel{display:none}}
 .venc{color:var(--bad);font-weight:600}
@@ -624,4 +625,4 @@ body.auth-on .content{margin-left:0!important;padding-left:0!important}
   .auth-card{padding:24px 18px}
 }
 
-.logo b.c4,.logo-m b.c4,.auth-logo b.c4{color:#d99a1e;font-weight:800}
+.logo b.c4,.logo-m b.c4,.auth-logo b.c4{color:light-dark(#a86f0c,#e9b23a);font-weight:800}

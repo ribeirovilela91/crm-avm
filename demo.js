@@ -163,8 +163,8 @@ export function gerarDemo({ meId = 'demo-me', isOwner = true, meNome = '', hoje 
     if (ab && i % 7 === 3) { proximaAcao = ''; proximaAcaoData = ''; }                  // sem próxima ação
     let atualizado = iso(somar(hoje, -entre(0, 4)));
     if (ab && i % 9 === 4) atualizado = iso(somar(hoje, -entre(18, 30)));               // parado
-    let previsao = ordem >= 4 || et === 'ganho' ? somar(hoje, entre(5, 40)) : (ordem >= 2 ? somar(hoje, entre(20, 70)) : '');
-    if (ab && ordem >= 4 && i % 4 === 2) previsao = somar(hoje, -entre(2, 9));         // previsão vencida
+    let previsao = ordem >= 5 || et === 'ganho' ? somar(hoje, entre(5, 40)) : (ordem >= 2 ? somar(hoje, entre(20, 70)) : '');
+    if (ab && ordem >= 5 && i % 4 === 2) previsao = somar(hoje, -entre(2, 9));         // previsão vencida
     if (!ab) previsao = fechouDia;
     const uid = emp._carteira;
     store.oportunidades.push({ _id: 'do' + i, _carteira: uid, _path: `carteiras/${uid}/oportunidades/do${i}`,
@@ -177,7 +177,7 @@ export function gerarDemo({ meId = 'demo-me', isOwner = true, meNome = '', hoje 
       creditoEstimado: credito, honorarioPct, honorarioManual: false, honorarioEstimado: honorario, valorMensal,
       comissaoParceiroEstimada: r2(honorario * comPct / 100), comissaoParceiroMensal: r2(valorMensal * comPct / 100), probabilidade: prob,
       valorPonderado: r2(honorario * prob / 100), valorMensalPonderado: r2(valorMensal * prob / 100),
-      previsaoFechamento: previsao, propostaLink: ordem >= 4 || et === 'ganho' ? 'https://drive.google.com/' : '', propostaValor: 0,
+      previsaoFechamento: previsao, propostaLink: ordem >= 5 || et === 'ganho' ? 'https://drive.google.com/' : '', propostaValor: 0,
       dataFechamento: et === 'ganho' ? fechouDia : '', dataPerda: et === 'perdido' ? fechouDia : '',
       motivoPerda: et === 'perdido' ? ['Já atendido por concorrente', 'Preço/honorário', 'Contador do cliente barrou', 'Sem retorno'][i % 4] : '', motivoPerdaTexto: '',
       proximaAcao, proximaAcaoData, historico, observacoes: '',
