@@ -19,8 +19,8 @@ function cnpjDe(base12) {
   return d.join('');
 }
 
-const PROB = { prospeccao: 5, visita_agendada: 10, visita_realizada: 20, levantamento: 35, proposta: 50, negociacao: 70, contrato: 90, ganho: 100, perdido: 0 };
-const ORDEM = ['prospeccao', 'visita_agendada', 'visita_realizada', 'levantamento', 'proposta', 'negociacao', 'contrato'];
+const PROB = { prospeccao: 5, primeiro_contato: 10, aguardando_material: 20, aguardando_calculo: 30, calculo_pronto: 40, apresentacao: 55, negociacao: 75, ganho: 100, perdido: 0 };
+const ORDEM = ['prospeccao', 'primeiro_contato', 'aguardando_material', 'aguardando_calculo', 'calculo_pronto', 'apresentacao', 'negociacao'];
 
 const PARCEIROS = [
   ['Marcos Tavares', 'Contábil Cerrado', 'Contador', 'Rio Verde', 'GO', 10],
@@ -61,8 +61,8 @@ const CONTATOS = ['Ana Paula (financeiro)', 'Carlos Eduardo (diretor)', 'Juliana
 const RESULTADOS = ['Cliente com bom volume de PIS/COFINS a recuperar; pediu proposta.', 'Reunião com o financeiro; vão enviar SPED dos últimos 5 anos.',
   'Contador interno resistente; marcar nova conversa com o sócio.', 'Interesse em revisão de INSS sobre verbas; aguardando folha.',
   'Diagnóstico feito; potencial de ICMS-ST relevante.', 'Apresentação da AVM; decisor pediu referência de clientes.'];
-const PROXIMOS = ['Enviar proposta', 'Cobrar documentos (SPED)', 'Ligar para o sócio', 'Apresentar levantamento', 'Reunião com o contador', 'Enviar minuta do contrato'];
-const OBJETIVOS = ['Diagnóstico inicial', 'Apresentação do levantamento', 'Negociação de honorários', 'Coleta de documentos', 'Visita de relacionamento', 'Assinatura do contrato'];
+const PROXIMOS = ['Enviar proposta', 'Cobrar documentos (SPED)', 'Ligar para o sócio', 'Cobrar o cálculo da equipe técnica', 'Reunião com o contador', 'Enviar minuta do contrato'];
+const OBJETIVOS = ['Diagnóstico inicial', 'Apresentação da solução', 'Negociação de honorários', 'Coleta de documentos', 'Visita de relacionamento', 'Assinatura do contrato'];
 
 export function gerarDemo({ meId = 'demo-me', isOwner = true, meNome = '', hoje }) {
   const rnd = rng(20261225);
@@ -125,7 +125,7 @@ export function gerarDemo({ meId = 'demo-me', isOwner = true, meNome = '', hoje 
   // ---- oportunidades: 30 do momento (todas as etapas) + histórico de ganhos/perdas dos últimos 5 meses
   const TESES = ['PIS/COFINS', 'INSS/Previdenciário', 'IRPJ/CSLL', 'ICMS', 'ICMS-ST', 'Revisão geral', 'Planejamento'];
   const plano = [];
-  const atual = { prospeccao: 4, visita_agendada: 4, visita_realizada: 4, levantamento: 4, proposta: 4, negociacao: 3, contrato: 2, ganho: 3, perdido: 2 };
+  const atual = { prospeccao: 4, primeiro_contato: 4, aguardando_material: 4, aguardando_calculo: 4, calculo_pronto: 3, apresentacao: 4, negociacao: 3, ganho: 3, perdido: 2 };
   for (const [et, n] of Object.entries(atual)) for (let k = 0; k < n; k++) plano.push({ et, mes: 0 });
   const hist = [[-1, 3, 1], [-2, 2, 1], [-3, 2, 0], [-4, 1, 1], [-5, 2, 0]]; // [mês, ganhos, perdidos]
   for (const [m, g, p] of hist) { for (let k = 0; k < g; k++) plano.push({ et: 'ganho', mes: m }); for (let k = 0; k < p; k++) plano.push({ et: 'perdido', mes: m }); }
@@ -154,8 +154,8 @@ export function gerarDemo({ meId = 'demo-me', isOwner = true, meNome = '', hoje 
     const criadoDia = fechouDia ? somar(fechouDia, -entre(25, 70)) : somar(hoje, -entre(8, 60));
     const etapaDia = fechouDia || somar(hoje, -entre(1, 12));
     const historico = [{ em: iso(criadoDia, 11), etapa: 'prospeccao', por: emp._carteira }];
-    if (et === 'ganho' || ordem >= 4) historico.push({ em: iso(somar(etapaDia, et === 'ganho' ? -12 : 0), 15), etapa: 'proposta', por: emp._carteira });
-    if (et !== 'prospeccao' && et !== 'proposta') historico.push({ em: iso(etapaDia, 16), etapa: et, por: emp._carteira });
+    if (et === 'ganho' || ordem >= 5) historico.push({ em: iso(somar(etapaDia, et === 'ganho' ? -12 : 0), 15), etapa: 'apresentacao', por: emp._carteira });
+    if (et !== 'prospeccao' && et !== 'apresentacao') historico.push({ em: iso(etapaDia, 16), etapa: et, por: emp._carteira });
     const ab = et !== 'ganho' && et !== 'perdido';
     // alertas variados para o Início ter o que mostrar
     let proximaAcao = ab ? pick(PROXIMOS) : '', proximaAcaoData = ab ? somar(hoje, entre(1, 10)) : '';

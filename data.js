@@ -42,14 +42,14 @@
 
 // ============================================================ constantes
 export const ETAPAS = [
-  { id: 'prospeccao', nome: 'Prospecção / Indicação', ordem: 1, prob: 5, diasParado: 15, aberta: true },
-  { id: 'visita_agendada', nome: 'Visita agendada', ordem: 2, prob: 10, diasParado: 7, aberta: true },
-  { id: 'visita_realizada', nome: 'Visita realizada / Diagnóstico', ordem: 3, prob: 20, diasParado: 7, aberta: true },
-  { id: 'levantamento', nome: 'Levantamento de créditos', ordem: 4, prob: 35, diasParado: 15, aberta: true },
-  { id: 'proposta', nome: 'Proposta enviada', ordem: 5, prob: 50, diasParado: 10, aberta: true },
-  { id: 'negociacao', nome: 'Negociação', ordem: 6, prob: 70, diasParado: 10, aberta: true },
-  { id: 'contrato', nome: 'Contrato em assinatura', ordem: 7, prob: 90, diasParado: 10, aberta: true },
-  { id: 'ganho', nome: 'Fechado – ganho', ordem: 8, prob: 100, diasParado: null, aberta: false },
+  { id: 'prospeccao', nome: 'Prospecção', ordem: 1, prob: 5, diasParado: 15, aberta: true },
+  { id: 'primeiro_contato', nome: 'Primeiro contato / 1ª visita', ordem: 2, prob: 10, diasParado: 7, aberta: true },
+  { id: 'aguardando_material', nome: 'Aguardando material', ordem: 3, prob: 20, diasParado: 10, aberta: true },
+  { id: 'aguardando_calculo', nome: 'Material enviado / Aguardando cálculo', ordem: 4, prob: 30, diasParado: 15, aberta: true },
+  { id: 'calculo_pronto', nome: 'Cálculo pronto', ordem: 5, prob: 40, diasParado: 7, aberta: true },
+  { id: 'apresentacao', nome: 'Apresentação da solução', ordem: 6, prob: 55, diasParado: 10, aberta: true },
+  { id: 'negociacao', nome: 'Negociação', ordem: 7, prob: 75, diasParado: 10, aberta: true },
+  { id: 'ganho', nome: 'Fechamento – ganho', ordem: 8, prob: 100, diasParado: null, aberta: false },
   { id: 'perdido', nome: 'Perdido', ordem: 9, prob: 0, diasParado: null, aberta: false },
 ];
 export const ETAPA_POR_ID = Object.fromEntries(ETAPAS.map((e) => [e.id, e]));
@@ -459,7 +459,7 @@ export function validarOportunidade(op) {
   }
   if (!linkOk(o.propostaLink)) erros.propostaLink = 'O link deve começar com http:// ou https://';
   if (o.proximaAcao && !o.proximaAcaoData) erros.proximaAcaoData = 'Informe a data da próxima ação.';
-  if (et && et.ordem >= 5 && o.etapa !== 'perdido') {
+  if (et && et.ordem >= 6 && o.etapa !== 'perdido') {
     if (!regraOrdem5(o)) {
       const m = 'Informe crédito estimado e % de honorário, ou valor mensal.';
       erros.creditoEstimado = erros.creditoEstimado || m;
@@ -1727,19 +1727,19 @@ function checarOportunidadeDaVisita(v, uid) {
 }
 
 // Efeito de uma visita Realizada sobre a oportunidade vinculada (usado por concluirVisita e salvarVisita — N-1):
-// copia o próximo passo para proximaAcao/proximaAcaoData e, se `avancar` e a etapa tem ordem < 3, move para visita_realizada.
+// copia o próximo passo para proximaAcao/proximaAcaoData e, se `avancar` e a etapa tem ordem < 3, move para aguardando_material (depois da 1ª visita/entrevista).
 async function propagarRealizada(v, uid, avancar) {
   if (!v.oportunidadeId) return;
   const op = acharOportunidade(v.oportunidadeId);
   if (!op || op._carteira !== uid) return;
   const ordem = ETAPA_POR_ID[op.etapa]?.ordem ?? 99;
-  const etapa = (avancar && ordem < 3) ? 'visita_realizada' : op.etapa;
+  const etapa = (avancar && ordem < 3) ? 'aguardando_material' : op.etapa;
   await mudarEtapa(op._id, etapa, { proximaAcao: v.proximoPasso, proximaAcaoData: v.proximoPassoData });
 }
 
 // DECISÃO (N-1): salvarVisita com status "Realizada" (criação ou transição) aplica o mesmo efeito de concluirVisita;
 // `dados.avancarOportunidade` (padrão true) controla o avanço da etapa. Na criação Realizada, a oportunidade em
-// prospecção vai direto para visita_realizada (não para visita_agendada).
+// prospecção vai direto para aguardando_material (não para primeiro_contato).
 export async function salvarVisita(dados, id = null) {
   guardaDados();
   const avancar = dados?.avancarOportunidade !== false;
@@ -1758,7 +1758,7 @@ export async function salvarVisita(dados, id = null) {
     await escrever(`${collPath}/${nid}`, 'set', { ...v, ...carimboNovo() });
     if (v.status === 'Realizada') await propagarRealizada(v, uid, avancar);
     else if (op && op.etapa === 'prospeccao' && v.status === 'Agendada') {
-      try { await mudarEtapa(op._id, 'visita_agendada'); } catch (e) { /* visita já salva */ }
+      try { await mudarEtapa(op._id, 'primeiro_contato'); } catch (e) { /* visita já salva */ }
     }
     return nid;
   }
@@ -2203,7 +2203,7 @@ export function indicadoresLista(store, listaId) {
   const ids = new Set(emps.map((e) => `${e._carteira}|${e._id}`));
   const ops = (st.oportunidades || []).filter((o) => ids.has(`${o._carteira}|${o.empresaId}`));
   const empresasCom = (f) => new Set(ops.filter(f).map((o) => `${o._carteira}|${o.empresaId}`)).size;
-  const viuProposta = (o) => (ETAPA_POR_ID[o.etapa]?.ordem >= 5 && o.etapa !== 'perdido') || (o.historico || []).some((h) => h.etapa === 'proposta');
+  const viuProposta = (o) => (ETAPA_POR_ID[o.etapa]?.ordem >= 6 && o.etapa !== 'perdido') || (o.historico || []).some((h) => h.etapa === 'apresentacao');
   const ganhos = ops.filter((o) => o.etapa === 'ganho');
   const porExecutivo = {};
   for (const e of emps) porExecutivo[e._carteira] = (porExecutivo[e._carteira] || 0) + 1;

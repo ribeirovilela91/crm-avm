@@ -351,7 +351,7 @@ export function relatorioMensal(store, filtro = {}) {
   const abertas = ops.filter(aberta);
   const novasOps = ops.filter((o) => noPeriodo(dia(o.criadoEm), periodo));
   const propostas = ops.filter((o) => Array.isArray(o.historico)
-    && o.historico.some((h) => h && h.etapa === 'proposta' && noPeriodo(dia(h.em), periodo)));
+    && o.historico.some((h) => h && h.etapa === 'apresentacao' && noPeriodo(dia(h.em), periodo)));
   const visitadas = new Set(realizadas.map((v) => `${v._carteira}|${v.empresaId}`));
   const empresasVisitadas = visitadas.size;
   // B3: empresas visitadas no mês que também receberam proposta no mês (nunca passa de 100%).

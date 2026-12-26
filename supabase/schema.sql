@@ -163,7 +163,7 @@ create table if not exists public.oportunidades (
   empresa_id                    text not null,
   titulo                        text not null default '' check (length(titulo) <= 120),
   tese                          text not null check (tese in ('PIS/COFINS', 'INSS/Previdenciário', 'IRPJ/CSLL', 'ICMS', 'ICMS-ST', 'Revisão geral', 'Planejamento', 'Outro')),
-  etapa                         text not null default 'prospeccao' check (etapa in ('prospeccao', 'visita_agendada', 'visita_realizada', 'levantamento', 'proposta', 'negociacao', 'contrato', 'ganho', 'perdido')),
+  etapa                         text not null default 'prospeccao' check (etapa in ('prospeccao', 'primeiro_contato', 'aguardando_material', 'aguardando_calculo', 'calculo_pronto', 'apresentacao', 'negociacao', 'ganho', 'perdido')),
   etapa_em                      timestamptz not null default now(),
   parceiro_id                   text references public.parceiros (id) on delete restrict,
   comissao_parceiro_pct         numeric(6,2) not null default 0 check (comissao_parceiro_pct between 0 and 100),
@@ -207,7 +207,7 @@ create table if not exists public.oportunidades (
   constraint oportunidades_id_carteira unique (id, carteira_id),
   constraint oportunidades_ganho check (etapa <> 'ganho' or data_fechamento is not null),
   constraint oportunidades_perdido check (etapa <> 'perdido' or (motivo_perda <> '' and data_perda is not null)),
-  constraint oportunidades_previsao check (etapa not in ('proposta', 'negociacao', 'contrato', 'ganho') or previsao_fechamento is not null)
+  constraint oportunidades_previsao check (etapa not in ('apresentacao', 'negociacao', 'ganho') or previsao_fechamento is not null)
 );
 create index if not exists oportunidades_carteira on public.oportunidades (carteira_id);
 create index if not exists oportunidades_empresa_idx on public.oportunidades (empresa_id);
@@ -917,8 +917,8 @@ begin
     'total', (select total from public.listas where id = p_lista),
     'distribuidas', (select count(*) from public.listas_status where lista_id = p_lista and status = 'distribuida'),
     'descartadas', (select count(*) from public.listas_status where lista_id = p_lista and status = 'descartada'),
-    'comProposta', (select count(distinct empresa_id) from ops where (etapa in ('proposta', 'negociacao', 'contrato', 'ganho'))
-                     or historico @> '[{"etapa":"proposta"}]'),
+    'comProposta', (select count(distinct empresa_id) from ops where (etapa in ('apresentacao', 'negociacao', 'ganho'))
+                     or historico @> '[{"etapa":"apresentacao"}]'),
     'contratos', (select count(*) from ops where etapa = 'ganho'),
     'honorarioFechado', (select coalesce(sum(honorario_estimado), 0) from ops where etapa = 'ganho'),
     'mensalFechado', (select coalesce(sum(valor_mensal), 0) from ops where etapa = 'ganho'),

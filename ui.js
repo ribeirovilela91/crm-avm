@@ -57,7 +57,7 @@ const etapa = id => D.ETAPA_POR_ID[id] || { nome: id || '—', ordem: 0, prob: 0
 const corEtapa = id => `var(--et-${id})`;
 const plural = (n, um, varios) => `${n} ${Number(n) === 1 ? um : varios}`;
 // nome curto da etapa para cabeçalhos estreitos (nome completo no title)
-const CURTO = { prospeccao: 'Prospecção', visita_agendada: 'Visita agendada', visita_realizada: 'Visita realizada', levantamento: 'Levantamento', proposta: 'Proposta enviada', negociacao: 'Negociação', contrato: 'Contrato', ganho: 'Fechado – ganho', perdido: 'Perdido' };
+const CURTO = { prospeccao: 'Prospecção', primeiro_contato: 'Primeiro contato', aguardando_material: 'Aguard. material', aguardando_calculo: 'Aguard. cálculo', calculo_pronto: 'Cálculo pronto', apresentacao: 'Apresentação', negociacao: 'Negociação', ganho: 'Fechamento', perdido: 'Perdido' };
 const nomeExec = uid => S.demo ? (S.demo.nomes[uid]?.nome || 'Executivo') : D.nomeExecutivo(uid);
 const emailExec = uid => S.demo ? (S.demo.nomes[uid]?.email || '') : D.emailExecutivo(uid);
 const rotuloExec = uid => { if (!S.demo) return D.rotuloExecutivo(uid); const n = nomeExec(uid), e = emailExec(uid); if (S.demo.nomes[uid]?.gerenciada) return `${n} (gerenciada)`; return e ? `${n} (${e})` : n; };
@@ -459,7 +459,7 @@ function formOportunidade(id = null, ctx = null) {
       campo({ k: 'valorMensal', l: 'Valor mensal (R$/mês)', t: 'money', dica: 'Fee mensal, quando houver.' }, nEdit(v.valorMensal)))),
     secao('Participantes e comissões', 'aperto', blocoParticipantes(v)),
     secao('Prazos e proposta', 'cal', el('div', { class: 'grid' },
-      campo({ k: 'previsaoFechamento', l: 'Previsão de fechamento', t: 'date', dica: 'Obrigatória a partir de "Proposta enviada".' }, v.previsaoFechamento),
+      campo({ k: 'previsaoFechamento', l: 'Previsão de fechamento', t: 'date', dica: 'Obrigatória a partir de "Apresentação da solução".' }, v.previsaoFechamento),
       campo({ k: 'propostaValor', l: 'Valor da proposta (R$)', t: 'money' }, nEdit(v.propostaValor)),
       campo({ k: 'propostaLink', l: 'Link da proposta (Drive/OneDrive)', t: 'url', full: true }, v.propostaLink),
       campo({ k: 'dataFechamento', l: 'Data de fechamento', t: 'date', req: true }, v.dataFechamento || ''),
@@ -551,7 +551,7 @@ function camposParaEtapa(o, alvo) {
   const et = etapa(alvo);
   if (alvo === 'perdido') return ['motivoPerda', 'motivoPerdaTexto', 'dataPerda'];
   if (alvo === 'ganho') return ['dataFechamento', 'honorarioEstimado', 'valorMensal'];
-  if (et.ordem >= 5) return ['creditoEstimado', 'honorarioPct', 'valorMensal', 'previsaoFechamento'];
+  if (et.ordem >= 6) return ['creditoEstimado', 'honorarioPct', 'valorMensal', 'previsaoFechamento'];
   return [];
 }
 async function moverEtapa(opId, alvo) {
@@ -726,7 +726,7 @@ function formConcluir(id, ctx = null) {
     campo({ k: 'resultado', l: 'Resultado da visita', t: 'textarea', req: true, max: 1000, full: true, ph: 'O que foi conversado, interesse, documentos combinados…' }, ''),
     campo({ k: 'proximoPasso', l: 'Próximo passo', req: true, max: 200, ph: 'Ex.: enviar proposta', full: true }, ''),
     fData,
-    op ? campo({ k: 'avancar', l: `Avançar a oportunidade para "${etapa('visita_realizada').nome}"`, t: 'check', full: true }, etapa(op.etapa).ordem < 3) : null);
+    op ? campo({ k: 'avancar', l: `Avançar a oportunidade para "${etapa('aguardando_material').nome}"`, t: 'check', full: true }, etapa(op.etapa).ordem < 3) : null);
   return modalForm({ titulo: 'Registrar resultado', kind: 'concluir', id, ctx, corpo: grid, rotulo: 'Salvar resultado',
     onSalvar: async form => {
       const raw = lerRaw(grid);
@@ -1051,7 +1051,7 @@ function eventosOport(o, comEmpresa = false) {
   for (const h of (o.historico || [])) {
     const et = etapa(h.etapa), dia = D.isoParaDia(h.em);
     const ok = h.etapa === 'ganho', bad = h.etapa === 'perdido';
-    evs.push({ quando: dia, hora: '', icone: ok ? 'trofeu' : bad ? 'x' : h.etapa === 'proposta' ? 'doc' : 'etapa', cor: ok ? 'ok' : bad ? 'bad' : 'pri',
+    evs.push({ quando: dia, hora: '', icone: ok ? 'trofeu' : bad ? 'x' : h.etapa === 'apresentacao' ? 'doc' : 'etapa', cor: ok ? 'ok' : bad ? 'bad' : 'pri',
       titulo: pre + (ok ? `Contrato fechado – ${tit}` : bad ? `Perdida – ${tit}` : h.etapa === 'prospeccao' && h === o.historico[0] ? `Oportunidade criada – ${tit}` : `${et.nome} – ${tit}`),
       sub: [ok && o.honorarioEstimado ? 'honorário ' + brl(o.honorarioEstimado) : '', ok && o.valorMensal ? brl(o.valorMensal) + '/mês' : '', bad ? o.motivoPerda : '', h.por ? nomeExec(h.por) : ''].filter(Boolean).join(' · '),
       onClick: () => abrirPainel('oportunidade', o._id) });
@@ -1172,7 +1172,7 @@ function detOport(o, c) {
     el('div', { class: 'rs' }, lk(nomeEmp(o.empresaId), () => abrirPainel('empresa', o.empresaId)), gestor() ? ' · ' + nomeExec(o._carteira) : ''),
     el('div', { class: 'chips', style: { margin: '10px 0' } }, el('span', { class: 'tag', style: { color: corEtapa(o.etapa) } }, el('span', { class: 'dot' }), et.nome), alertasOp(o)),
     o.etapa !== 'perdido' ? el('div', { class: 'stepper', 'aria-hidden': 'true' }, [...passos, etapa('ganho')].map(x => el('i', { class: (x.ordem <= ordem) ? 'on' : '' }))) : null,
-    o.etapa !== 'perdido' ? el('div', { class: 'stepper-l' }, el('span', null, 'Prospecção'), el('span', null, 'Fechado')) : null,
+    o.etapa !== 'perdido' ? el('div', { class: 'stepper-l' }, el('span', null, 'Prospecção'), el('span', null, 'Fechamento')) : null,
     el('div', { class: 'acts', style: { marginBottom: '16px' } },
       btn('Editar', () => formOportunidade(o._id), 'pri w', { icone: 'lapis' }), mover,
       btn('Agendar visita', () => formVisita(null, { empresaId: o.empresaId, oportunidadeId: o._id }), 'w', { icone: 'cal' }),
@@ -2005,7 +2005,7 @@ function campoAuth(k, l, tipo, ac, extra = {}) {
 function caixaAuth(titulo, sub, corpo, rodape = null) {
   const logo = $('#side .logo svg')?.cloneNode(true);
   return el('div', { class: 'auth' }, el('section', { class: 'card auth-card' },
-    el('div', { class: 'auth-logo' }, logo, el('span', null, 'AVM ', el('b', null, 'CRM'))),
+    el('div', { class: 'auth-logo' }, logo, el('span', null, 'CKS', el('b', { class: 'c4' }, '4'), ' ', el('b', null, 'CRM'))),
     el('h1', null, titulo), sub ? el('p', { class: 'auth-sub' }, sub) : null, corpo, rodape ? el('div', { class: 'auth-pe' }, rodape) : null));
 }
 function formAuth(campos, rotulo, enviar) {

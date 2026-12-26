@@ -623,3 +623,5 @@ body.auth-on .content{margin-left:0!important;padding-left:0!important}
   .cols-lis>.c:not(.k){display:none}
   .auth-card{padding:24px 18px}
 }
+
+.logo b.c4,.logo-m b.c4,.auth-logo b.c4{color:#d99a1e;font-weight:800}
