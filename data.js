@@ -540,14 +540,26 @@ const _retornoUrl = (() => {
     const code = q.get('code') || '';
     const erro = q.get('error_description') || q.get('error_code') || h.get('error_description') || h.get('error_code') || '';
     const tokensNoHash = h.has('access_token') || h.has('refresh_token');
+    // convite do gestor (Authentication > Invite): o Supabase devolve os tokens no hash com type=invite.
+    // Só esse tipo é aceito do hash; o resto continua ignorado (o fluxo normal é PKCE ?code=).
+    const convite = (!code && !erro && h.get('type') === 'invite' && h.get('access_token') && h.get('refresh_token'))
+      ? { access_token: h.get('access_token'), refresh_token: h.get('refresh_token') } : null;
     if (!code && !erro && !tokensNoHash) return null;
     for (const k of ['code', 'error', 'error_code', 'error_description', 'type']) q.delete(k);
     const resto = q.toString();
     const hash = (erro || tokensNoHash) ? '' : loc.hash;
     try { globalThis.history?.replaceState?.(null, '', loc.pathname + (resto ? '?' + resto : '') + hash); } catch (e) { /* ok */ }
-    return { code, erro, ignorado: tokensNoHash && !code };
+    return { code, erro, convite, ignorado: tokensNoHash && !code && !convite };
   } catch (e) { return null; }
 })();
+// Convite válido = JWT assinado pelo Supabase com amr "invite" recente (o type=invite da URL sozinho não prova nada).
+function lerJwt(t) {
+  try { const b = String(t).split('.')[1].replace(/-/g, '+').replace(/_/g, '/'); return JSON.parse(atob(b + '==='.slice((b.length + 3) % 4))); } catch (e) { return null; }
+}
+function jwtDeConvite(t) {
+  const p = lerJwt(t), agora = Date.now() / 1000;
+  return !!p && Array.isArray(p.amr) && p.amr.some(a => a && a.method === 'invite' && agora - (Number(a.timestamp) || 0) < 86400);
+}
 function lerMarcaRecuperacao() {
   try { const t = Number(globalThis.localStorage?.getItem(CHAVE_RECUP) || 0); return t && Date.now() - t < 2 * 3600 * 1000; } catch (e) { return false; }
 }
@@ -590,7 +602,7 @@ let _jaPronto = false;
 let _canal = null, _canalLista = null, _canalPerfil = null;
 let _buffer = null;               // eventos realtime recebidos durante a carga
 let _geracao = 0;                 // muda a cada login/logout (descarta respostas antigas)
-let _bootPromise = null, _bootUid = null, _recupTratada = false;
+let _bootPromise = null, _bootUid = null, _recupTratada = false, _convite = false;
 const MSG_SEM_REDE_CARGA = 'Sem conexão, aguardando dados.';
 const MSG_LENTO = 'Os dados ainda não carregaram. Verifique a conexão.';
 const MSG_OFFLINE = 'Sem conexão – alterações bloqueadas';
@@ -1016,11 +1028,11 @@ export async function redefinirSenha(novaSenha) {
   let r;
   try { r = await _sb.auth.updateUser({ password: novaSenha }); } catch (e) { throw erroAuth(e); }
   if (r.error) throw erroAuth(r.error);
-  const eraRecuperacao = _recuperacao;
-  _recuperacao = false;
+  const eraRecuperacao = _recuperacao, eraConvite = _convite;
+  _recuperacao = false; _convite = false;
   marcaRecuperacao(false);
   if (eraRecuperacao) await iniciarSessao(_sessao, { forcar: true });
-  return { mensagem: 'Senha alterada.' };
+  return { mensagem: eraConvite ? 'Senha criada. Bem-vindo ao CKS4!' : 'Senha alterada.' };
 }
 export async function alterarMeuNome(nome) {
   guardaEscrita();
@@ -1154,7 +1166,7 @@ async function iniciarSessao(session, { forcar = false } = {}) {
     const ger = _geracao;
     limparTudo();
     _me = null; _perfil = null; _jaPronto = false;
-    if (_recuperacao) { setEstado('redefinir_senha', { mensagem: 'Crie uma nova senha.', motivo: 'redefinir_senha' }); return; }
+    if (_recuperacao) { setEstado('redefinir_senha', _convite ? { mensagem: 'Crie a sua senha para acessar o CRM.', motivo: 'convite' } : { mensagem: 'Crie uma nova senha.', motivo: 'redefinir_senha' }); return; }
     setEstado('carregando', { lento: false, mensagem: '' });
     armarTimerLento();
     const uid = session.user.id;
@@ -1247,7 +1259,7 @@ async function pararAssinaturas() {
 async function encerrarSessao() {
   await pararAssinaturas();
   _geracao++;
-  _sessao = null; _me = null; _perfil = null; _jaPronto = false; _recuperacao = false; _bootPromise = null; _bootUid = null;
+  _sessao = null; _me = null; _perfil = null; _jaPronto = false; _recuperacao = false; _convite = false; _bootPromise = null; _bootUid = null;
   limparTudo();
   setEstado('sem_login', { mensagem: '', motivo: 'sem_login' });
 }
@@ -1278,7 +1290,23 @@ export async function init({ onChange, onStatus } = {}) {
   // retorno de link de e-mail (confirmação de cadastro / recuperação de senha)
   if (_retornoUrl) {
     const recup = lerMarcaRecuperacao();
-    if (_retornoUrl.erro) {
+    if (_retornoUrl.convite) {
+      const tk = _retornoUrl.convite.access_token, sub = lerJwt(tk)?.sub || '';
+      let atual = null;
+      try { atual = (await _sb.auth.getSession())?.data?.session || null; } catch (e) { atual = null; }
+      let r = null;
+      if (!jwtDeConvite(tk)) r = null;
+      else if (atual && atual.user?.id !== sub) r = { outraConta: true };   // nunca troca, sem avisar, a conta já aberta
+      else { try { r = await _sb.auth.setSession(_retornoUrl.convite); } catch (e) { r = { error: e }; } }
+      const u = r?.data?.session?.user || r?.data?.user;
+      if (r && !r.error && !r.outraConta && u && u.invited_at) { _convite = true; _recuperacao = true; _recupTratada = true; }
+      else {
+        if (r && !r.outraConta && !r.error && u) { try { await _sb.auth.signOut({ scope: 'local' }); } catch (e) { /* ok */ } }
+        setEstado('sem_login', { motivo: 'sem_login', mensagem: r?.outraConta
+          ? 'Este link de convite é de outra conta. Saia da conta atual e abra o link de novo.'
+          : 'Não foi possível validar o convite (link expirado ou já usado). Clique em "Esqueci a senha" e informe o seu e-mail para criar a senha.' });
+      }
+    } else if (_retornoUrl.erro) {
       setEstado('sem_login', { mensagem: 'O link do e-mail é inválido ou expirou. Peça um novo.', motivo: 'sem_login' });
     } else if (_retornoUrl.code) {
       let r = null;

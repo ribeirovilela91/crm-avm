@@ -2054,11 +2054,13 @@ function telaLogin() {
     [linkAuth('Esqueci a senha', 'esqueci'), el('span', null, 'Primeiro acesso? ', linkAuth('Criar conta', 'cadastrar'))]);
 }
 function telaRedefinir() {
-  return caixaAuth('Nova senha', 'Crie a sua nova senha para entrar no CRM.',
-    formAuth([campoAuth('senha', 'Nova senha (mínimo 8 caracteres)', 'password', 'new-password', { minlength: 8 }), campoAuth('senha2', 'Repita a nova senha', 'password', 'new-password')],
-      'Salvar nova senha', async (raw, f) => {
+  const conv = S.st.motivo === 'convite', email = D.sessao?.()?.usuario?.email;
+  return caixaAuth(conv ? 'Bem-vindo ao CKS⁴' : 'Nova senha',
+    conv ? `Crie a sua senha para acessar o CRM${email ? ' com ' + email : ''}. Você vai usá-la sempre que entrar.` : 'Crie a sua nova senha para entrar no CRM.',
+    formAuth([campoAuth('senha', (conv ? 'Senha' : 'Nova senha') + ' (mínimo 8 caracteres)', 'password', 'new-password', { minlength: 8 }), campoAuth('senha2', conv ? 'Repita a senha' : 'Repita a nova senha', 'password', 'new-password')],
+      conv ? 'Criar senha e entrar' : 'Salvar nova senha', async (raw, f) => {
         if (raw.senha !== raw.senha2) { setErros(f, { senha2: 'As senhas não conferem.' }, 'Confira os campos destacados.'); return; }
-        await D.redefinirSenha(raw.senha); toast('Senha alterada');
+        const r = await D.redefinirSenha(raw.senha); toast(r?.mensagem || 'Senha alterada');
       }), linkAuth('Cancelar e sair', 'entrar'));
 }
 async function sairConta() { fecharSide(); fecharMenu(); try { await D.sair(); } catch (e) { console.error(e); } S.exec = null; S.pronto = false; S.auth = { modo: 'entrar', info: '', email: S.auth.email }; fecharPainel(); render(); }
