@@ -414,7 +414,8 @@ function formEmpresa(id = null, ctx = null, { aoSalvar = null } = {}) {
     try { return await D.salvarEmpresa(dados, id, opt); }
     catch (err) {
       if (err?.code !== 'conflito_cnpj') throw err;
-      const ok = await confirmar('CNPJ em outra carteira', 'Este CNPJ já está em outra carteira. O gestor será avisado. Salvar mesmo assim?', { ok: 'Salvar mesmo assim' });
+      const quem = err?.extra?.executivo ? `por ${err.extra.executivo}` : 'por outro executivo';
+      const ok = await confirmar('Empresa já está sendo trabalhada', `Esta empresa já está sendo trabalhada ${quem}. Se salvar mesmo assim, ela fica marcada como conflito para o gestor decidir de quem é.`, { ok: 'Salvar mesmo assim' });
       if (!ok) return false;
       return await D.salvarEmpresa(dados, id, { ...opt, ignorarConflito: true });
     }
