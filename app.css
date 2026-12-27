@@ -593,10 +593,13 @@ select.cb-nativo{position:absolute;width:1px;height:1px;min-height:0;padding:0;b
 body.auth-on .side,body.auth-on .bottom,body.auth-on .mtop,body.auth-on #novoBtn,body.auth-on .side-veu{display:none!important}
 body.auth-on .app{grid-template-columns:minmax(0,1fr)}
 body.auth-on .content{margin-left:0!important;padding-left:0!important}
-.auth{min-height:calc(100vh - 48px);display:flex;align-items:center;justify-content:center;padding:24px 16px}
+.auth{min-height:100vh;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+.auth-arte{display:flex;align-items:center;justify-content:center;background:linear-gradient(160deg,#0B3323 0%,#082a1c 100%);padding:32px}
+.auth-arte img{width:min(240px,46%);height:auto}
+.auth-lado{display:flex;align-items:center;justify-content:center;padding:24px 16px}
 .auth-card{width:100%;max-width:420px;padding:32px 28px}
-.auth-logo{display:flex;align-items:center;gap:10px;color:var(--pri);font-size:18px;margin-bottom:22px}
-.auth-logo span{color:var(--ink)}
+.auth-logo{display:flex;align-items:center;margin-bottom:22px}
+.auth-logo img{height:45px;width:auto}
 .auth-card h1{font-size:22px;margin-bottom:6px}
 .auth-sub,.auth-txt{color:var(--mut);font-size:14px;margin:0 0 18px}
 .auth-txt.mut{font-size:13px}
@@ -623,9 +626,21 @@ body.auth-on .content{margin-left:0!important;padding-left:0!important}
   .cols-lis{grid-template-columns:minmax(0,1fr) auto}.cols-lis.sel{grid-template-columns:28px minmax(0,1fr) auto}
   .cols-lis>.c:not(.k){display:none}
   .auth-card{padding:24px 18px}
+  .auth{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 1fr}
+  .auth-arte{padding:22px}.auth-arte img{width:96px}
 }
 
 .logo b.c4,.logo-m b.c4,.auth-logo b.c4{color:light-dark(#a86f0c,#e9b23a);font-weight:800}
 /* alçadas da assistente: campos de % só leitura e selo "Alterado por" */
 input.ro-campo{background:var(--line2);cursor:not-allowed}
 .selo-assist{font-weight:600}
+/* logo aprovada (img/): versão clara ou de fundo escuro conforme o tema (sistema ou escolhido) */
+.marca-escuro{display:none}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]) .marca-claro{display:none}:root:not([data-theme=light]) .marca-escuro{display:inline-block}}
+:root[data-theme=dark] .marca-claro{display:none}:root[data-theme=dark] .marca-escuro{display:inline-block}
+.logo .marca{display:inline-flex;align-items:center;min-height:44px}
+.logo .marca img{height:38px;width:auto}
+.logo-m{display:inline-flex;align-items:center;min-height:44px}
+.logo-m img{height:34px;width:auto}
+body.auth-on main{padding:0;max-width:none;margin:0}
+.auth-logo .auth-crm{margin-left:12px;padding-left:12px;border-left:1px solid var(--line);font-size:13px;font-weight:600;letter-spacing:.28em;color:light-dark(#6B7280,#9FB3A8);line-height:24px}

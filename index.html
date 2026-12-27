@@ -5,20 +5,24 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="strict-origin-when-cross-origin">
-<title>CKS4 CRM</title>
+<title>CKS⁴ | CRM</title>
+<meta name="theme-color" content="#0B3323">
 <meta name="claude:search" content="CRM web de vendas consultivas para equipes de campo: agenda e registro de visitas, funil de oportunidades em colunas, ficha de empresas por CNPJ com linha do tempo e cadastro de parceiros com comissão. Início com indicadores do mês, pendências priorizadas e mini-funil; relatórios mensais com gráficos de contratos fechados e valor mensal, exportação em CSV. Visual limpo em verde-petróleo com barra lateral no computador e barra inferior no celular.">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
-<link rel="icon" href="data:image/svg+xml,%3Csvg%20viewBox%3D%220%200%2032%2032%22%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%228%22%20fill%3D%22%230f6e44%22/%3E%3Cpath%20d%3D%22M16.1%2010.9a6%206%200%201%200%200%2010.2%22%20fill%3D%22none%22%20stroke%3D%22%23fff%22%20stroke-width%3D%223.4%22%20stroke-linecap%3D%22round%22/%3E%3Cpath%20d%3D%22M24.2%208.4%2018.9%2018.4h8.2M24.2%208.4v15.2%22%20fill%3D%22none%22%20stroke%3D%22%23f0b93a%22%20stroke-width%3D%223%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22/%3E%3C/svg%3E">
+<link rel="icon" href="./img/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="./img/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="icon" href="./img/favicon-16.png" sizes="16x16" type="image/png">
+<link rel="apple-touch-icon" href="./img/apple-touch-icon.png">
+<link rel="manifest" href="./manifest.webmanifest">
 <link rel="stylesheet" href="./app.css">
 </head>
 <body>
 <div class="app">
   <aside class="side" id="side" aria-label="Menu principal">
     <div class="logo">
-      <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#0f6e44"/><path d="M16.1 10.9a6 6 0 1 0 0 10.2" fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round"/><path d="M24.2 8.4 18.9 18.4h8.2M24.2 8.4v15.2" fill="none" stroke="#f0b93a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      <span>CKS<b class="c4">4</b> <b>CRM</b></span>
+      <a href="#inicio" class="marca" aria-label="CKS⁴ CRM – ir para o Início">
+        <img class="marca-claro" src="./img/assinatura_horizontal.svg" alt="CKS⁴ CRM" width="144" height="38">
+        <img class="marca-escuro" src="./img/assinatura_horizontal_fundo_escuro.svg" alt="CKS⁴ CRM" width="144" height="38">
+      </a>
       <button type="button" class="ibtn side-close" id="sideClose" aria-label="Fechar menu"></button>
     </div>
     <button type="button" class="side-search" id="buscaBtn" aria-label="Buscar (Ctrl+K)"><span class="ico-busca"></span><span class="lb">Buscar…</span><kbd>Ctrl K</kbd></button>
@@ -55,7 +59,7 @@
   <div class="side-veu" id="sideVeu" hidden></div>
   <header class="mtop">
     <button type="button" class="ibtn" id="menuBtn" aria-label="Abrir menu"></button>
-    <span class="logo-m">CKS<b class="c4">4</b> <b>CRM</b></span>
+    <a href="#inicio" class="logo-m" aria-label="CKS⁴ CRM – ir para o Início"><img class="marca-claro" src="./img/simbolo_pequeno.svg" alt="CKS⁴ CRM" width="34" height="34"><img class="marca-escuro" src="./img/simbolo_pequeno_fundo_escuro.svg" alt="CKS⁴ CRM" width="34" height="34"></a>
     <button type="button" class="ibtn" id="buscaBtnM" aria-label="Buscar"></button>
   </header>
   <div class="content">

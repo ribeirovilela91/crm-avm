@@ -1482,7 +1482,7 @@ function telaInicio() {
     el('span', { class: 'vl', title: `Honorário ${brl(x.honorarioFechado)} · mensal ${brl(x.mensalFechado)}` }, curto(x.honorarioFechado), el('small', null, 'honorário · ' + (x.mensalFechado ? curto(x.mensalFechado) + '/mês' : 'sem mensal')))))), { flush: true }) : null;
   const cCnpj = P.cnpjPendentes > 0 ? card(null, el('div', { style: { display: 'flex', gap: '12px', alignItems: 'center' } },
     el('span', { class: 'vzi', style: { width: '36px', height: '36px', borderRadius: '50%', display: 'grid', placeItems: 'center', background: 'var(--warn-soft)', color: 'var(--warn)', flex: 'none' } }, ico('info')),
-    el('div', { style: { flex: 1, fontSize: '14px' } }, el('strong', null, `${P.cnpjPendentes} CNPJ${P.cnpjPendentes > 1 ? 's' : ''} aguardando consulta`), el('div', { style: { color: 'var(--mut)', fontSize: '13px' } }, 'Consulta em lote pendente: peça ao Claude a consulta do cartão CNPJ.')),
+    el('div', { style: { flex: 1, fontSize: '14px' } }, el('strong', null, `${P.cnpjPendentes} CNPJ${P.cnpjPendentes > 1 ? 's' : ''} aguardando consulta`), el('div', { style: { color: 'var(--mut)', fontSize: '13px' } }, 'Consulta em lote pendente: o gestor faz a consulta em lote.')),
     btn('Ver', () => { Object.assign(S.emp, { pendente: true, erro: false }); location.hash = '#empresas'; }, 'sm'))) : null;
   return el('div', null, head, kpisMes(Number(h.slice(0, 4)), Number(h.slice(5, 7))),
     el('div', { class: 'grid2' }, el('div', { class: 'stack' }, gestor() ? null : cTar, cAlt, cAgenda, cPend, cConf), el('div', { class: 'stack' }, gestor() ? cTar : null, cFunil, cRank, cCnpj)));
@@ -2133,11 +2133,16 @@ function campoAuth(k, l, tipo, ac, extra = {}) {
     el('input', { id, 'data-k': k, name: k, type: tipo, autocomplete: ac, required: true, 'aria-describedby': 'e' + id, ...extra }),
     el('div', { class: 'err', id: 'e' + id, 'data-err': k }));
 }
+// Telas de acesso: painel verde só com o símbolo (sem texto) + formulário com o wordmark "CKS⁴ | CRM" (logo aprovada).
+const imgMarca = (claro, escuro, alt, w, h, cls = '') => [
+  el('img', { class: 'marca-claro ' + cls, src: './img/' + claro, alt, width: w, height: h }),
+  el('img', { class: 'marca-escuro ' + cls, src: './img/' + escuro, alt, width: w, height: h })];
 function caixaAuth(titulo, sub, corpo, rodape = null) {
-  const logo = $('#side .logo svg')?.cloneNode(true);
-  return el('div', { class: 'auth' }, el('section', { class: 'card auth-card' },
-    el('div', { class: 'auth-logo' }, logo, el('span', null, 'CKS', el('b', { class: 'c4' }, '4'), ' ', el('b', null, 'CRM'))),
-    el('h1', null, titulo), sub ? el('p', { class: 'auth-sub' }, sub) : null, corpo, rodape ? el('div', { class: 'auth-pe' }, rodape) : null));
+  return el('div', { class: 'auth' },
+    el('div', { class: 'auth-arte' }, el('img', { src: './img/simbolo_fundo_escuro.svg', alt: 'Símbolo CKS⁴', width: 240, height: 240 })),
+    el('div', { class: 'auth-lado' }, el('section', { class: 'card auth-card' },
+      el('div', { class: 'auth-logo' }, imgMarca('wordmark.svg', 'wordmark_fundo_escuro.svg', 'CKS⁴', 141, 45), el('span', { class: 'auth-crm' }, 'CRM')),
+      el('h1', null, titulo), sub ? el('p', { class: 'auth-sub' }, sub) : null, corpo, rodape ? el('div', { class: 'auth-pe' }, rodape) : null)));
 }
 function formAuth(campos, rotulo, enviar) {
   const geral = el('div', { class: 'geral', role: 'alert', hidden: true });
@@ -2243,7 +2248,7 @@ function telaUsuarios() {
       inat.length ? grupo('Sem acesso (desativados)', inat, '') : null,
       card('Papéis', el('ul', { class: 'papeis' },
         el('li', null, el('strong', null, 'Gestor: '), 'vê e altera tudo, aprova usuários, distribui listas, transfere empresas.'),
-        el('li', null, el('strong', null, 'Assistente: '), 'vê todas as carteiras (somente leitura) e delega tarefas.'),
+        el('li', null, el('strong', null, 'Assistente: '), 'vê todas as carteiras; lança e edita empresas, oportunidades, visitas e parceiros em nome dos executivos; marca Perdido, descarta das Listas e cria em etapa avançada sempre com motivo; delega e cobra tarefas. Não marca Ganho, não altera %, não transfere, não distribui, não gerencia usuários e não exclui.'),
         el('li', null, el('strong', null, 'Executivo: '), 'vê e trabalha só a própria carteira.')))));
 }
 
