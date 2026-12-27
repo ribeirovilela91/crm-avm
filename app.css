@@ -3,7 +3,7 @@
   --bg:light-dark(#f6f8f9,#0d1416);--surf:light-dark(#ffffff,#121c1f);--surf2:light-dark(#fbfcfc,#0f181b);
   --ink:light-dark(#111827,#e6ecee);--mut:light-dark(#5b6670,#9aabb1);--mut2:light-dark(#8a949c,#6f8086);
   --line:light-dark(#e5e9ec,#23333a);--line2:light-dark(#eef1f3,#1a282d);
-  --pri:light-dark(#0b5d63,#5fb8be);--pri-h:light-dark(#094a4f,#7cc9ce);--pri-ink:light-dark(#ffffff,#06282b);--pri-soft:light-dark(#e6f2f2,#12302f);
+  --pri:light-dark(#0b3323,#8fc7ad);--pri-h:light-dark(#155239,#abd8c3);--pri-ink:light-dark(#ffffff,#06231a);--pri-soft:light-dark(#e7f0eb,#14302a);
   --ok:light-dark(#15803d,#6fd69a);--ok-soft:light-dark(#e8f5ec,#11301d);
   --warn:light-dark(#b45309,#f2b765);--warn-soft:light-dark(#fdf3e4,#3a2a10);
   --bad:light-dark(#b91c1c,#ff8f85);--bad-soft:light-dark(#fdecec,#3a1714);
@@ -385,7 +385,7 @@ tbody tr.click{cursor:pointer}tbody tr.click:hover{background:var(--surf2)}
 .resumo{position:sticky;top:0;background:var(--pri-soft);border-radius:var(--r);padding:18px}
 .resumo h3{font-size:13px;color:var(--pri);margin-bottom:12px;display:flex;gap:8px;align-items:center}
 .calc{display:flex;flex-direction:column;gap:2px}
-.calc div{display:flex;justify-content:space-between;gap:10px;font-size:13px;color:var(--mut);padding:7px 0;border-top:1px solid light-dark(rgba(11,93,99,.12),rgba(95,184,190,.15))}
+.calc div{display:flex;justify-content:space-between;gap:10px;font-size:13px;color:var(--mut);padding:7px 0;border-top:1px solid light-dark(rgba(11,51,35,.12),rgba(143,199,173,.15))}
 .calc div:first-child{border-top:0}
 .calc b{color:var(--ink);font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums;font-size:14px}
 .calc div.dest b{font-size:18px;color:var(--pri)}
@@ -457,7 +457,7 @@ tbody tr.click{cursor:pointer}tbody tr.click:hover{background:var(--surf2)}
   .bottom a[aria-current=page]{color:var(--pri)}
   .bottom .fab-gap{flex:0 0 72px}
   .bottom .cnt{position:absolute;top:5px;left:calc(50% + 6px);font-size:11px;line-height:16px;padding:0 5px}
-  .novo{top:auto;left:50%;bottom:calc(8px + env(safe-area-inset-bottom));transform:translateX(-50%);width:56px;height:56px;border-radius:50%;padding:0;justify-content:center;z-index:31;box-shadow:0 6px 16px rgba(11,93,99,.35)}
+  .novo{top:auto;left:50%;bottom:calc(8px + env(safe-area-inset-bottom));transform:translateX(-50%);width:56px;height:56px;border-radius:50%;padding:0;justify-content:center;z-index:31;box-shadow:0 6px 16px rgba(11,51,35,.35)}
   .novo .lb{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
   .novo svg.i{width:26px;height:26px}
   body{padding-bottom:72px}
