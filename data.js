@@ -322,7 +322,7 @@ const CAMPOS_OPORTUNIDADE = ['empresaId', 'titulo', 'tese', 'etapa', 'etapaEm', 
   'creditoEstimado', 'honorarioPct', 'honorarioManual', 'honorarioEstimado', 'valorMensal', 'comissaoParceiroEstimada',
   'comissaoParceiroMensal', 'probabilidade', 'valorPonderado', 'valorMensalPonderado', 'previsaoFechamento', 'propostaLink',
   'propostaValor', 'dataFechamento', 'dataPerda', 'motivoPerda', 'motivoPerdaTexto', 'proximaAcao', 'proximaAcaoData',
-  'historico', 'observacoes'];
+  'historico', 'observacoes', 'motivoEtapaInicial'];
 function normOportunidade(o) {
   o = o || {};
   const r = {
@@ -357,6 +357,7 @@ function normOportunidade(o) {
       ? o.historico.filter((h) => h && h.etapa).map((h) => ({ em: str(h.em), etapa: str(h.etapa), por: str(h.por) })).slice(-MAX_HISTORICO)
       : [],
     observacoes: str(o.observacoes, 2000),
+    motivoEtapaInicial: str(o.motivoEtapaInicial, 300),   // justificativa de quem cria já em etapa avançada (exigida da assistente)
   };
   if (r.etapa === 'ganho') r.probabilidade = 100;
   if (r.etapa === 'perdido') r.probabilidade = 0;
@@ -585,7 +586,7 @@ function urlSite() {
 }
 
 // ============================================================ estado do módulo
-export const STORE = { empresas: [], oportunidades: [], visitas: [], parceiros: [], carteiras: [], delegacoes: [], listas: [], listaStatus: [], usuarios: [] };
+export const STORE = { empresas: [], oportunidades: [], visitas: [], parceiros: [], carteiras: [], delegacoes: [], listas: [], listaStatus: [], usuarios: [], alteracoes: [] };
 
 let _sb = null, _me = null, _sessao = null, _perfil = null, _recuperacao = false;
 let _estado = { estado: 'carregando', lento: false, mensagem: '', motivo: '' };
@@ -754,7 +755,7 @@ function limparTudo() {
   for (const k of Object.keys(STORE)) STORE[k] = [];
   _cacheMunicipio.clear();
   _listaAberta = null;
-  agendarChange(['empresas', 'oportunidades', 'visitas', 'parceiros', 'carteiras', 'delegacoes', 'listas', 'listaStatus', 'usuarios']);
+  agendarChange(['empresas', 'oportunidades', 'visitas', 'parceiros', 'carteiras', 'delegacoes', 'listas', 'listaStatus', 'usuarios', 'alteracoes']);
 }
 
 // ------------------------------------------------------------ erros do banco/Auth
@@ -762,7 +763,11 @@ const RE_REDE = /failed to fetch|networkerror|network request failed|load failed
 const TEXTO_MOTIVO = {
   ganho_so_gestor: 'Só o gestor pode reabrir ou excluir um contrato fechado (Ganho).',
   transferir_so_gestor: 'Só o gestor pode transferir empresas.',
-  listas_so_gestor: 'Só o gestor distribui ou descarta empresas das listas.',
+  listas_so_gestor: 'Só o gestor distribui ou reativa empresas das listas.',
+  conflito_so_gestor: 'Este CNPJ já está em outra carteira. Só o gestor decide conflito de CNPJ: avise o gestor.',
+  comissao_so_gestor: 'Só o gestor altera % de comissão ou de honorário.',
+  motivo_obrigatorio: 'Informe o motivo.',
+  cobranca_so_pelo_botao: 'Use o botão "Cobrar" para registrar a cobrança.',
   usuarios_so_gestor: 'Só o gestor gerencia usuários.',
   assistente_nao_conclui: 'A assistente não conclui tarefas; quem conclui é o executivo.',
   executivo_so_conclui: 'Você só pode concluir a tarefa (com comentário).',
@@ -828,11 +833,15 @@ function enfileirar(path, fn) {
   return prox;
 }
 const ehAssistente = () => !!(_me && _me.papel === 'assistente');
-const ERRO_ASSISTENTE = () => new ErroCRM('sem_permissao', 'Perfil de assistente: somente leitura (só pode delegar tarefas).', { motivo: 'assistente_somente_leitura' });
-function guardaDados() {
-  guardaEscrita();
-  if (ehAssistente()) throw ERRO_ASSISTENTE();
-}
+// Alçadas da assistente (decisão do gestor): cria/edita empresas, oportunidades, visitas e parceiros de qualquer
+// carteira, move o funil até Negociação, marca Perdido e descarta das Listas (com motivo). Só o gestor: Ganho,
+// % de comissão/honorário, valores de contrato fechado, transferir, distribuir, conflito de CNPJ, usuários e exclusões.
+// O banco trava tudo isso (crm_alcada_assistente); aqui é só para a mensagem sair antes e mais clara.
+const ERRO_ASSISTENTE = (acao = 'fazer isso', motivo = 'alcada_assistente') =>
+  new ErroCRM('sem_permissao', `A assistente não pode ${acao}; peça ao gestor.`, { motivo });
+const MIN_MOTIVO = 5;
+const motivoOk = (t) => str(t).length >= MIN_MOTIVO;
+function guardaDados() { guardaEscrita(); }
 // limpa undefined/NaN e campos "_"
 function limparGravacao(v) {
   if (v === undefined) return null;
@@ -853,7 +862,7 @@ function copiar(v) {
 // acao: 'set' (criar) | 'update' | 'delete'
 async function escrever(path, acao, dados) {
   guardaEscrita();
-  if (ehAssistente() && !path.startsWith('delegacoes/')) throw ERRO_ASSISTENTE(); // trava extra (o banco também barra)
+  if (ehAssistente() && acao === 'delete') throw ERRO_ASSISTENTE('excluir registros', 'excluir_so_gestor'); // o banco também barra
   const a = alvo(path);
   const limpo = dados === undefined ? undefined : limparGravacao(dados);
   const ger = _geracao;
@@ -1115,7 +1124,65 @@ function evento(tabela, payload) {
   if (_buffer) { _buffer.push([tabela, payload]); return; }
   const tipo = payload.eventType || payload.type;
   if (tipo === 'DELETE') removerLinha(tabela, payload.old?.id);
-  else aplicarLinha(tabela, payload.new);
+  else {
+    aplicarLinha(tabela, payload.new);
+    if (TABELAS_ALTERACOES.includes(tabela) && ehPerfilAssistente(payload.new?.atualizado_por)) agendarAlteracoes();
+  }
+}
+
+// ------------------------------------------------------------ alterações feitas pela assistente (auditoria)
+// STORE.alteracoes = o que a assistente mudou na carteira de quem está logado e ainda não foi marcado como visto
+// (bloco "Alterações na sua carteira" do Início). O gestor consulta tudo com listarAlteracoesAssistente().
+const TABELAS_ALTERACOES = ['empresas', 'oportunidades', 'visitas'];
+let _timerAlt = null, _seqAlt = 0;
+function ehPerfilAssistente(uid) { const p = uid && _tab.perfis.get(uid); return !!(p && p.papel === 'assistente'); }
+const camelObj = (o) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).map(([k, v]) => [camel(k), v]));
+function normAlteracao(a) {
+  const depois = camelObj(a?.dados?.depois), antes = camelObj(a?.dados?.antes);
+  return {
+    id: Number(a?.id) || 0, em: str(a?.em), por: a?.por || null, porNome: str(a?.por_nome), tabela: str(a?.tabela), registroId: str(a?.registro_id),
+    acao: str(a?.acao).replace(/^assistente:/, ''), carteira: a?.carteira_id || null, vistoEm: str(a?.visto_em),
+    campos: Object.keys(depois), antes, depois,
+  };
+}
+function agendarAlteracoes() {
+  if (_timerAlt || !_me || ehAssistente()) return;
+  _timerAlt = setTimeoutUnref(() => { _timerAlt = null; carregarAlteracoes().catch(() => {}); }, 300);
+}
+export async function carregarAlteracoes() {
+  if (!_sb || !_me || ehAssistente()) { STORE.alteracoes = []; return []; }
+  const ger = _geracao, seq = ++_seqAlt;
+  const d = await rpc('alteracoes_assistente', { p_carteira: _me.id, p_so_nao_vistas: true, p_limite: 50 }, { escrita: false });
+  if (ger !== _geracao || seq !== _seqAlt) return STORE.alteracoes;   // chegou resposta mais nova (ou "marcar como visto") no meio
+  STORE.alteracoes = (Array.isArray(d) ? d : []).map(normAlteracao);
+  agendarChange('alteracoes');
+  return STORE.alteracoes;
+}
+export async function marcarAlteracoesVistas(ate = null) {
+  guardaEscrita();
+  if (ehAssistente()) throw ERRO_ASSISTENTE('marcar alterações como vistas');
+  const lim = ate ?? (STORE.alteracoes.length ? Math.max(...STORE.alteracoes.map((a) => a.id)) : null);
+  if (lim === null) return 0;
+  _seqAlt++;
+  const n = await rpc('marcar_alteracoes_vistas', { p_ate: lim });
+  _seqAlt++;
+  STORE.alteracoes = STORE.alteracoes.filter((a) => a.id > lim);
+  agendarChange('alteracoes');
+  return Number(n) || 0;
+}
+// Gestor: filtro "Feito pela assistente" (todas as carteiras ou uma). Executivo: só a dele.
+export async function listarAlteracoesAssistente({ carteira = null, limite = 200 } = {}) {
+  if (!_sb || !_me) throw new ErroCRM('sem_permissao', 'Entre com seu e-mail e senha.');
+  if (ehAssistente()) throw ERRO_ASSISTENTE('consultar a auditoria', 'auditoria_so_gestor');
+  const d = await rpc('alteracoes_assistente', { p_carteira: carteira || null, p_so_nao_vistas: false, p_limite: limite }, { escrita: false });
+  return (Array.isArray(d) ? d : []).map(normAlteracao);
+}
+// Selo "Alterado por <assistente> em dd/mm": última gravação do registro foi da assistente.
+export function alteracaoAssistente(item) {
+  if (!item || !item.atualizadoPor || !_me || item.atualizadoPor === _me.id) return null;
+  const p = _tab.perfis.get(item.atualizadoPor);
+  if (!p || p.papel !== 'assistente') return null;
+  return { nome: p.nome || p.email || 'Assistente', em: item.atualizadoEm || '' };
 }
 function assinarRealtime() {
   if (_canal) { try { _sb.removeChannel(_canal); } catch (e) { /* ok */ } }
@@ -1216,6 +1283,7 @@ async function carregarTudo(ger) {
     if (_timerLento) { clearTimeout(_timerLento); _timerLento = null; }
     setEstado('pronto', { mensagem: '' });
     armarResync();
+    carregarAlteracoes().catch(() => {});
   } catch (e) {
     _buffer = null;
     if (ger !== _geracao) return;
@@ -1247,6 +1315,7 @@ export async function ressincronizar() {
   try {
     for (const t of TABELAS_CARGA()) { if (ger !== _geracao) return; await recarregarTabela(t); }
     if (_listaAberta && ger === _geracao) await carregarStatusLista(_listaAberta);
+    if (ger === _geracao) await carregarAlteracoes().catch(() => {});
     if (_estado.estado === 'offline') setEstado('pronto', { mensagem: '' });
     else if (_estado.mensagem) setMensagem('');
   } catch (e) { traduzirErro(e); }
@@ -1358,8 +1427,14 @@ function exigir(item, oque) {
 // ============================================================ permissões de integridade (B-1 / I-6)
 export function podeVerTudo() { return verTudo(); }
 export function podeEditar() {
-  return !!(_me && !ehAssistente() && _sb && !['sem_acesso', 'sem_login', 'somente_leitura', 'offline', 'redefinir_senha'].includes(_estado.estado));
+  return !!(_me && _sb && !['sem_acesso', 'sem_login', 'somente_leitura', 'offline', 'redefinir_senha'].includes(_estado.estado));
 }
+// alçadas (a assistente opera, mas não fecha Ganho, não mexe em %, não exclui e não decide conflito)
+export function podeMarcarGanho() { return !!(_me && !ehAssistente()); }
+export function podeAlterarPercentuais() { return !!(_me && !ehAssistente()); }
+export function podeExcluirRegistros() { return !!(_me && !ehAssistente()); }
+export function podeDecidirConflito() { return !!(_me && !ehAssistente()); }
+export function motivoMinimo() { return MIN_MOTIVO; }
 export function podeCriar() { return podeEditar(); }
 export function podeDelegar() { return !!(_me && verTudo() && _sb && !['sem_acesso', 'sem_login', 'offline'].includes(_estado.estado)); }
 export function podeConcluirDelegacao(d) {
@@ -1525,8 +1600,13 @@ export async function salvarEmpresa(dados, id = null, { carteira = null, ignorar
     item = exigir(acharEmpresa(id), 'Empresa');
     uid = item._carteira;
   } else {
-    if (carteira && carteira !== _me.id && !_me.isOwner) throw new ErroCRM('sem_permissao', 'Você só pode cadastrar na sua carteira.');
-    uid = (_me.isOwner && carteira) ? carteira : _me.id;
+    if (ehAssistente()) {
+      if (!carteira) throw new ErroCRM('validacao', 'Escolha o executivo (carteira) desta empresa.', { campos: { _carteira: 'Escolha o executivo (carteira) desta empresa.' } });
+      uid = carteira;
+    } else {
+      if (carteira && carteira !== _me.id && !_me.isOwner) throw new ErroCRM('sem_permissao', 'Você só pode cadastrar na sua carteira.');
+      uid = (_me.isOwner && carteira) ? carteira : _me.id;
+    }
     if (!_tab.carteiras.has(uid)) throw new ErroCRM('nao_encontrado', 'Carteira de destino não encontrada.');
   }
   const base = item ? normEmpresa(item) : normEmpresa({});
@@ -1541,6 +1621,13 @@ export async function salvarEmpresa(dados, id = null, { carteira = null, ignorar
     if (dup) throw new ErroCRM('cnpj_duplicado', 'Este CNPJ já está cadastrado nesta carteira.', { empresaId: dup._id });
     const cf = await checarConflitoCnpj(novo.cnpj, id, { carteira: uid });
     if (cf.conflito && cf.mesmaCarteira) throw new ErroCRM('cnpj_duplicado', 'Este CNPJ já está cadastrado nesta carteira.', { empresaId: cf.empresaId });
+    if (cf.conflito && ehAssistente()) {
+      throw new ErroCRM('conflito_cnpj', 'Este CNPJ já está na carteira de ' + (cf.executivo || 'outro executivo') + '. Só o gestor decide conflito de CNPJ: avise o gestor.',
+        { uid: cf.uid, empresaId: cf.empresaId, executivo: cf.executivo || '', soGestor: true, motivo: 'conflito_so_gestor' });
+    }
+    if (item && ehAssistente() && base.conflitoCnpj && !cf.conflito) {
+      throw new ErroCRM('sem_permissao', 'Esta empresa está em conflito de CNPJ: só o gestor muda o CNPJ dela.', { motivo: 'conflito_so_gestor' });
+    }
     if (cf.conflito && !ignorarConflito) {
       throw new ErroCRM('conflito_cnpj', 'Este CNPJ já está em outra carteira' + (cf.executivo ? ` (${cf.executivo})` : '') + '.', { uid: cf.uid, empresaId: cf.empresaId, executivo: cf.executivo || '' });
     }
@@ -1563,6 +1650,7 @@ export async function salvarEmpresa(dados, id = null, { carteira = null, ignorar
 
 export async function excluirEmpresa(id, { cascata = false } = {}) {
   guardaDados();
+  if (ehAssistente()) throw ERRO_ASSISTENTE('excluir empresas', 'excluir_so_gestor');
   const item = exigir(acharEmpresa(id), 'Empresa');
   const uid = item._carteira;
   const visitas = STORE.visitas.filter((v) => v._carteira === uid && v.empresaId === id);
@@ -1653,6 +1741,21 @@ function exigirGanhoLivre(base, payload) {
   if (Object.keys(payload).some((k) => !LIVRES_GANHO.includes(k))) throw erroGanho('alterar valores, participantes ou datas de');
 }
 export function podeEditarGanho() { return !!(_me && _me.isOwner); }
+// Assistente: % de honorário, % dos participantes e honorário manual não são da alçada dela. Na criação valem os
+// padrões e a % do cadastro de cada participante; na edição, o que já estava (participante novo -> % do cadastro).
+function travarValoresAssistente(op, base) {
+  if (!ehAssistente()) return op;
+  op.honorarioPct = base ? base.honorarioPct : HONORARIO_PCT_PADRAO;
+  op.honorarioManual = base ? base.honorarioManual : false;
+  if (base && base.honorarioManual) op.honorarioEstimado = base.honorarioEstimado;
+  for (const pp of PAPEIS_OPORTUNIDADE) {
+    const pid = idOuNull(op[pp.campoId]);
+    if (base && pid === idOuNull(base[pp.campoId])) op[pp.campoPct] = base[pp.campoPct];
+    else op[pp.campoPct] = pid ? (acharParceiro(pid)?.comissaoPct ?? COMISSAO_PCT_PADRAO) : 0;
+  }
+  return op;
+}
+const erroGanhoAssistente = () => ERRO_ASSISTENTE('marcar Ganho (contrato fechado)', 'ganho_so_gestor');
 function tituloAuto(o) {
   if (o.titulo) return o.titulo;
   const e = acharEmpresa(o.empresaId);
@@ -1672,8 +1775,13 @@ export async function salvarOportunidade(dados, id = null) {
     const uid = emp._carteira;
     const etapa = str(entrada.etapa) || 'prospeccao';
     if (!ETAPA_POR_ID[etapa]) throw new ErroCRM('validacao', 'Etapa inválida.', { campos: { etapa: 'Etapa inválida.' } });
+    if (ehAssistente() && etapa === 'ganho') throw erroGanhoAssistente();
+    if (ehAssistente() && etapa !== 'prospeccao' && !motivoOk(entrada.motivoEtapaInicial)) {
+      const m = `Informe o motivo para criar já em "${ETAPA_POR_ID[etapa].nome}" (mínimo ${MIN_MOTIVO} letras).`;
+      throw new ErroCRM('validacao', m, { campos: { motivoEtapaInicial: m } });
+    }
     const bruto = aplicarParticipantes({ honorarioPct: HONORARIO_PCT_PADRAO, ...entrada, etapa }, null, entrada);
-    let op = normOportunidade(bruto);
+    let op = travarValoresAssistente(normOportunidade(bruto), null);
     op.historico = [];
     aplicarEtapa(op, etapa, null, entrada.probabilidade);
     op.titulo = tituloAuto(op);
@@ -1687,6 +1795,7 @@ export async function salvarOportunidade(dados, id = null) {
 
   const item = exigir(acharOportunidade(id), 'Oportunidade');
   const base = normOportunidade(item);
+  delete entrada.motivoEtapaInicial;   // só na criação
   if (entrada.empresaId !== undefined && entrada.empresaId !== base.empresaId) {
     const emp = acharEmpresa(entrada.empresaId);
     if (!emp || emp._carteira !== item._carteira) {
@@ -1697,7 +1806,8 @@ export async function salvarOportunidade(dados, id = null) {
   const etapaNova = str(bruto.etapa) || base.etapa;
   if (!ETAPA_POR_ID[etapaNova]) throw new ErroCRM('validacao', 'Etapa inválida.', { campos: { etapa: 'Etapa inválida.' } });
   if (base.etapa === 'ganho' && etapaNova !== 'ganho' && !_me.isOwner) throw erroGanho('reabrir');
-  let op = normOportunidade(bruto);
+  if (ehAssistente() && etapaNova === 'ganho' && base.etapa !== 'ganho') throw erroGanhoAssistente();
+  let op = travarValoresAssistente(normOportunidade(bruto), base);
   let probInf = entrada.probabilidade;
   if (etapaNova !== base.etapa && probInf !== undefined && parseNumero(probInf) === base.probabilidade) probInf = undefined;
   op.historico = base.historico;
@@ -1717,12 +1827,13 @@ export async function mudarEtapa(opId, etapa, extras = {}) {
   const item = exigir(acharOportunidade(opId), 'Oportunidade');
   if (!ETAPA_POR_ID[etapa]) throw new ErroCRM('validacao', 'Etapa inválida.', { campos: { etapa: 'Etapa inválida.' } });
   if (item.etapa === 'ganho' && etapa !== 'ganho' && !_me.isOwner) throw erroGanho('reabrir');
+  if (ehAssistente() && etapa === 'ganho' && item.etapa !== 'ganho') throw erroGanhoAssistente();
   const ex = semInternos(extras);
-  for (const k of ['etapa', 'etapaEm', 'historico', 'empresaId']) delete ex[k];
+  for (const k of ['etapa', 'etapaEm', 'historico', 'empresaId', 'motivoEtapaInicial']) delete ex[k];
   const base = normOportunidade(item);
   for (const k of CALCULADOS_OP) delete ex[k];
   const bruto = aplicarParticipantes({ ...base, ...ex }, base, ex);
-  let op = normOportunidade(bruto);
+  let op = travarValoresAssistente(normOportunidade(bruto), base);
   op.historico = base.historico;
   op.etapaEm = base.etapaEm;
   aplicarEtapa(op, etapa, base.etapa, ex.probabilidade);
@@ -1736,6 +1847,7 @@ export async function mudarEtapa(opId, etapa, extras = {}) {
 
 export async function excluirOportunidade(id) {
   guardaDados();
+  if (ehAssistente()) throw ERRO_ASSISTENTE('excluir oportunidades', 'excluir_so_gestor');
   const item = exigir(acharOportunidade(id), 'Oportunidade');
   if (item.etapa === 'ganho' && !_me.isOwner) throw erroGanho('excluir');
   const vis = STORE.visitas.filter((v) => v._carteira === item._carteira && v.oportunidadeId === id);
@@ -1765,6 +1877,12 @@ async function propagarRealizada(v, uid, avancar) {
   await mudarEtapa(op._id, etapa, { proximaAcao: v.proximoPasso, proximaAcaoData: v.proximoPassoData });
 }
 
+// assistente: cancelar visita exige motivo (o banco também exige)
+function exigirMotivoCancelamento(v, base) {
+  if (!ehAssistente() || v.status !== 'Cancelada' || (base && base.status === 'Cancelada') || motivoOk(v.motivoCancelamento)) return;
+  const m = `Informe o motivo do cancelamento (mínimo ${MIN_MOTIVO} letras).`;
+  throw new ErroCRM('validacao', m, { campos: { motivoCancelamento: m } });
+}
 // DECISÃO (N-1): salvarVisita com status "Realizada" (criação ou transição) aplica o mesmo efeito de concluirVisita;
 // `dados.avancarOportunidade` (padrão true) controla o avanço da etapa. Na criação Realizada, a oportunidade em
 // prospecção vai direto para aguardando_material (não para primeiro_contato).
@@ -1780,6 +1898,7 @@ export async function salvarVisita(dados, id = null) {
     const uid = emp._carteira;
     const v = normVisita(entrada);
     exigirValido(validarVisita(v));
+    exigirMotivoCancelamento(v, null);
     const op = checarOportunidadeDaVisita(v, uid);
     const collPath = `carteiras/${uid}/visitas`;
     const nid = novoId(collPath);
@@ -1800,6 +1919,7 @@ export async function salvarVisita(dados, id = null) {
   }
   const v = normVisita({ ...base, ...entrada });
   exigirValido(validarVisita(v));
+  exigirMotivoCancelamento(v, base);
   checarOportunidadeDaVisita(v, item._carteira);
   const payload = diferencas(item, v, CAMPOS_VISITA);
   if (Object.keys(payload).length) await escrever(item._path, 'update', { ...payload, ...carimboEdicao() });
@@ -1809,6 +1929,7 @@ export async function salvarVisita(dados, id = null) {
 
 export async function excluirVisita(id) {
   guardaDados();
+  if (ehAssistente()) throw ERRO_ASSISTENTE('excluir visitas', 'excluir_so_gestor');
   const item = exigir(acharVisita(id), 'Visita');
   await escrever(item._path, 'delete');
   return id;
@@ -1830,6 +1951,7 @@ export async function concluirVisita(id, { resultado, proximoPasso, proximoPasso
 export async function cancelarVisita(id, motivoCancelamento = '') {
   guardaDados();
   const item = exigir(acharVisita(id), 'Visita');
+  exigirMotivoCancelamento({ status: 'Cancelada', motivoCancelamento: str(motivoCancelamento, 200) }, item);
   await escrever(item._path, 'update', { status: 'Cancelada', motivoCancelamento: str(motivoCancelamento, 200), ...carimboEdicao() });
   return id;
 }
@@ -1861,6 +1983,9 @@ export async function salvarParceiro(dados, id = null) {
   if (!id) {
     const p = normParceiro(entrada);
     exigirValido(validarParceiro(entrada));
+    if (ehAssistente() && p.comissaoPct !== COMISSAO_PCT_PADRAO) {
+      throw new ErroCRM('sem_permissao', `Cadastre com a % padrão (${COMISSAO_PCT_PADRAO}%); só o gestor altera a % de comissão.`, { motivo: 'comissao_so_gestor', campos: { comissaoPct: 'Só o gestor altera a %.' } });
+    }
     checarPai(p, null);
     const nid = novoId('parceiros');
     await escrever(`parceiros/${nid}`, 'set', { ...p, ...carimboNovo() });
@@ -1879,7 +2004,7 @@ export async function salvarParceiro(dados, id = null) {
 }
 
 export function podeEditarParceiro(p) {
-  if (!_me || !p || ehAssistente()) return false;
+  if (!_me || !p) return false;
   return _me.isOwner || (!!p.criadoPor && p.criadoPor === _me.id);
 }
 export function podeAlterarComissaoParceiro() { return !!(_me && _me.isOwner); }
@@ -1987,7 +2112,7 @@ export async function salvarDelegacao(dados, id = null) {
 }
 export async function concluirDelegacao(id, comentario = '') {
   guardaEscrita();
-  if (ehAssistente()) throw ERRO_ASSISTENTE();
+  if (ehAssistente()) throw new ErroCRM('sem_permissao', TEXTO_MOTIVO.assistente_nao_conclui, { motivo: 'assistente_nao_conclui' });
   const item = exigirDelegacao(id);
   if (!_me.isOwner && item._carteira !== _me.id) throw new ErroCRM('sem_permissao', 'Esta tarefa não é sua.');
   if (item.status !== 'aberta') throw new ErroCRM('validacao', 'A tarefa não está aberta.', { campos: { status: 'A tarefa não está aberta.' } });
@@ -2001,6 +2126,19 @@ export async function cancelarDelegacao(id) {
   await escrever(item._path, 'update', { status: 'cancelada', canceladaEm: agoraISO(), ...carimboEdicao() });
   return id;
 }
+// "Cobrar" (gestor/assistente): registra a cobrança na tarefa aberta; data e autor são gravados pelo banco.
+export async function cobrarDelegacao(id, nota = '') {
+  exigirDelegador();
+  const item = exigirDelegacao(id);
+  if (item.status !== 'aberta') throw new ErroCRM('validacao', 'Só tarefas abertas podem ser cobradas.', { campos: { status: 'A tarefa não está aberta.' } });
+  const r = await enfileirar(item._path, () => rpc('cobrar_delegacao', { p_id: id, p_nota: str(nota, 300) }));
+  if (r && r.id !== undefined) aplicarLinha('delegacoes', r);
+  return id;
+}
+export function cobrancasDelegacao(d) {
+  return (Array.isArray(d?.cobrancas) ? d.cobrancas : []).filter((c) => c && c.em).map((c) => ({ em: str(c.em), por: str(c.por), nota: str(c.nota) }));
+}
+export function podeCobrarDelegacao(d) { return !!(_me && verTudo() && d && d.status === 'aberta'); }
 export async function excluirDelegacao(id) {
   guardaEscrita();
   if (!_me.isOwner) throw new ErroCRM('sem_permissao', 'Só o gestor exclui tarefas; use Cancelar.', { motivo: 'excluir_tarefa_so_gestor' });
@@ -2082,6 +2220,8 @@ function exigirListas() {
 }
 export function podeVerListas() { return verTudo(); }
 export function podeDistribuirLista() { return !!(_me && _me.isOwner); }
+export function podeDescartarLista() { return verTudo(); }
+export function descarteExigeMotivo() { return ehAssistente(); }
 function itemDeLinhaLista(row) {
   const o = {};
   for (const c of COLUNAS_LISTA) { const v = row[snake(c)]; o[c] = (v === null || v === undefined) ? '' : v; }
@@ -2209,7 +2349,11 @@ export async function distribuirDaLista(listaId, cnpjs, carteira, { tese = 'Revi
 // Descarta CNPJs da lista (gestor). Não mexe nos já distribuídos. -> { descartadas:n, puladas:[{cnpj,motivo}] }
 export async function descartarDaLista(listaId, cnpjs, { motivo = '' } = {}) {
   guardaDados();
-  if (!_me.isOwner) throw new ErroCRM('sem_permissao', 'Só o gestor descarta empresas das listas.', { motivo: 'listas_so_gestor' });
+  if (!verTudo()) throw new ErroCRM('sem_permissao', 'Só o gestor e a assistente descartam empresas das listas.', { motivo: 'listas_so_gestor' });
+  if (ehAssistente() && !motivoOk(motivo)) {
+    const m = `Informe o motivo do descarte (mínimo ${MIN_MOTIVO} letras).`;
+    throw new ErroCRM('validacao', m, { campos: { motivo: m } });
+  }
   const lista = [...new Set((cnpjs || []).map(normalizarCnpj))];
   const invalidos = lista.filter((c) => !validarCnpj(c));
   const d = await rpc('descartar_da_lista', { p_lista: listaId, p_cnpjs: lista.filter(validarCnpj), p_motivo: str(motivo, 200) });

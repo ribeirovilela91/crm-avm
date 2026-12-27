@@ -626,3 +626,6 @@ body.auth-on .content{margin-left:0!important;padding-left:0!important}
 }
 
 .logo b.c4,.logo-m b.c4,.auth-logo b.c4{color:light-dark(#a86f0c,#e9b23a);font-weight:800}
+/* alçadas da assistente: campos de % só leitura e selo "Alterado por" */
+input.ro-campo{background:var(--line2);cursor:not-allowed}
+.selo-assist{font-weight:600}

@@ -33,7 +33,7 @@ const S = {
 // ───────────────────────── acesso aos dados (real ou demonstração) ─────────────────────────
 const ST = () => S.demo ? S.demo.store : D.STORE;
 const me = () => D.me();
-// papéis: gestor (dono) · assistente (visão unificada, somente leitura) · executivo (só a carteira dele)
+// papéis: gestor (dono) · assistente (visão unificada; opera em todas as carteiras dentro da alçada) · executivo (só a carteira dele)
 const papel = () => S.demo?.papel || me()?.papel || (me()?.isOwner ? 'gestor' : 'executivo');
 const gestor = () => papel() === 'gestor' || papel() === 'assistente';   // "vê tudo": seletor, todas as carteiras, por executivo
 const dono = () => papel() === 'gestor';                                   // ações exclusivas do gestor
@@ -43,6 +43,13 @@ function exec() { const m = me(); if (!m) return null; return gestor() ? (S.exec
 const podeReabrir = () => S.demo ? dono() : D.podeReabrirGanho();
 const podeExclParc = () => S.demo ? dono() : D.podeExcluirParceiro();
 const podeExclOp = o => S.demo ? !(o.etapa === 'ganho' && !dono()) && !assistente() : D.podeExcluirOportunidade(o);
+// alçadas da assistente: Ganho, % (comissão/honorário), exclusões e conflito de CNPJ ficam com o gestor
+const podeGanho = () => !assistente();
+const podePct = () => !assistente();
+const podeExcl = () => !assistente();
+const MSG_ALCADA = { ganho: 'Só o gestor marca Ganho (contrato fechado). Leve a oportunidade até Negociação e avise o gestor.',
+  excluir: 'A assistente não exclui registros; peça ao gestor.', pct: 'Só o gestor altera % de comissão ou de honorário.' };
+const MIN_MOTIVO = () => (typeof D.motivoMinimo === 'function' ? D.motivoMinimo() : 5);
 const podeApelido = () => !S.demo && D.podeDefinirApelido();
 const podeTransf = () => S.demo ? dono() : (typeof D.podeTransferir === 'function' ? D.podeTransferir() : !!me()?.isOwner);
 const podeCarteiras = () => S.demo ? dono() : (typeof D.podeGerenciarCarteiras === 'function' ? D.podeGerenciarCarteiras() : !!me()?.isOwner);
@@ -68,7 +75,7 @@ function carteirasVis() {
 }
 const carteirasAtivas = () => carteirasVis().filter(c => c.ativo !== false);
 function podeEscrever() {
-  return !S.demo && !assistente() && S.pronto && !!me() && !['offline', 'somente_leitura', 'sem_acesso', 'carregando', 'conectando'].includes(S.st.estado);
+  return !S.demo && S.pronto && !!me() && !['offline', 'somente_leitura', 'sem_acesso', 'carregando', 'conectando'].includes(S.st.estado);
 }
 const MSG_DEMO = 'Demonstração: nada é salvo. Saia da demonstração para cadastrar de verdade.';
 const MSG_BLOQ = {
@@ -77,8 +84,7 @@ const MSG_BLOQ = {
   sem_acesso: 'Sem acesso aos dados. Peça ao gestor para liberar o seu acesso.', sem_login: 'Entre com o seu e-mail e senha.',
   carregando: 'Aguarde os dados terminarem de carregar.', conectando: 'Aguarde a conexão com o serviço.',
 };
-const MSG_ASSIST = 'Visão unificada: a assistente consulta tudo, mas não altera dados.';
-const msgBloq = () => S.demo ? MSG_DEMO : assistente() ? MSG_ASSIST : (MSG_BLOQ[S.st.estado] || TRAD.desconhecido);
+const msgBloq = () => S.demo ? MSG_DEMO : (MSG_BLOQ[S.st.estado] || TRAD.desconhecido);
 const TRAD = {
   validacao: 'Confira os campos destacados.', cnpj_duplicado: 'Já existe uma empresa com este CNPJ nesta carteira.',
   conflito_cnpj: 'Este CNPJ já está em outra carteira.', tem_vinculos: 'Há registros vinculados.',
@@ -359,7 +365,7 @@ function formEmpresa(id = null, ctx = null, { aoSalvar = null } = {}) {
       const r = await D.checarConflitoCnpj(c, id, { carteira: e ? e._carteira : (gestor() ? ($('[data-k=_carteira]', gIdent)?.value || null) : null) });
       if (meu !== seqCnpj || D.normalizarCnpj(iC.value) !== c) return;
       if (r?.conflito && r.mesmaCarteira) avC.textContent = 'Já existe uma empresa com este CNPJ nesta carteira.';
-      else if (r?.conflito) avC.textContent = 'Atenção: este CNPJ já está cadastrado em outra carteira' + ((r.executivo || (r.uid ? nomeExec(r.uid) : '')) ? ' (' + (r.executivo || nomeExec(r.uid)) + ')' : '') + '. O gestor será avisado se você salvar.';
+      else if (r?.conflito) avC.textContent = 'Atenção: este CNPJ já está cadastrado em outra carteira' + ((r.executivo || (r.uid ? nomeExec(r.uid) : '')) ? ' (' + (r.executivo || nomeExec(r.uid)) + ')' : '') + '.' + (assistente() ? ' Só o gestor decide conflito de CNPJ: avise o gestor.' : ' O gestor será avisado se você salvar.');
     } catch { /* checagem é só aviso */ }
   }
   iC.addEventListener('blur', () => { checarCnpj(); preencherCnpj(false); });
@@ -414,6 +420,7 @@ function formEmpresa(id = null, ctx = null, { aoSalvar = null } = {}) {
     try { return await D.salvarEmpresa(dados, id, opt); }
     catch (err) {
       if (err?.code !== 'conflito_cnpj') throw err;
+      if (err?.extra?.soGestor || assistente()) { setErros(form, { cnpj: err.message }, err.message); return false; }
       const quem = err?.extra?.executivo ? `por ${err.extra.executivo}` : 'por outro executivo';
       const ok = await confirmar('Empresa já está sendo trabalhada', `Esta empresa já está sendo trabalhada ${quem}. Se salvar mesmo assim, ela fica marcada como conflito para o gestor decidir de quem é.`, { ok: 'Salvar mesmo assim' });
       if (!ok) return false;
@@ -427,6 +434,13 @@ function formEmpresa(id = null, ctx = null, { aoSalvar = null } = {}) {
 function linhasCalc(pares) { // [rótulo, valor, destaque?]
   return pares.filter(Boolean).map(([l, v, dest]) => el('div', { class: dest ? 'dest' : '' }, el('span', null, l), el('b', null, v)));
 }
+// assistente: % de honorário/comissão e honorário manual só leitura (a % do participante vem do cadastro)
+function travarPct(root) {
+  for (const k of ['honorarioPct', 'honorarioEstimado', ...PAPEIS_UI.map(x => x[1])]) {
+    const i = root.querySelector(`[data-k=${k}]`);
+    if (i) { i.readOnly = true; i.title = MSG_ALCADA.pct; i.classList.add('ro-campo'); }
+  }
+}
 function formOportunidade(id = null, ctx = null) {
   novoForm();
   const o = id ? oport(id) : null;
@@ -439,7 +453,9 @@ function formOportunidade(id = null, ctx = null) {
   let manual = !!v.honorarioManual, probManual = false;
   const et0 = etapa(v.etapa);
   const travado = o && o.etapa === 'ganho' && !podeReabrir();
-  const fHon = campo({ k: 'honorarioEstimado', l: 'Honorário estimado (R$)', t: 'money', dica: 'Calculado: crédito × % honorário. Pode digitar outro valor.' }, nEdit(v.honorarioEstimado));
+  const semPct = !podePct();   // assistente: % e honorário manual são do gestor
+  const opEtapas = travado ? [['ganho', etapa('ganho').nome]] : D.ETAPAS.filter(x => podeGanho() || x.id !== 'ganho' || o?.etapa === 'ganho').map(x => [x.id, x.nome]);
+  const fHon = campo({ k: 'honorarioEstimado', l: 'Honorário estimado (R$)', t: 'money', dica: semPct ? 'Calculado: crédito × % honorário (valor manual só o gestor).' : 'Calculado: crédito × % honorário. Pode digitar outro valor.' }, nEdit(v.honorarioEstimado));
   const bRecalc = btn('Recalcular', () => { manual = false; atualizar(); }, 'sm', { hidden: !manual });
   fHon.append(bRecalc);
   const calc = el('div', { class: 'calc', 'aria-live': 'polite' });
@@ -450,12 +466,14 @@ function formOportunidade(id = null, ctx = null) {
       campo({ k: 'titulo', l: 'Título', max: 120, ph: 'Opcional – gerado pela tese + empresa' }, v.titulo),
       campo({ k: 'etapa', l: 'Etapa', t: 'select', req: true, vazio: null,
         // I-6: contrato Ganho só sai de Ganho pelo gestor
-        op: travado ? [['ganho', etapa('ganho').nome]] : D.ETAPAS.map(x => [x.id, x.nome]),
-        dica: travado ? 'Contrato fechado: só o gestor pode reabrir.' : null }, v.etapa),
+        op: opEtapas,
+        dica: travado ? 'Contrato fechado: só o gestor pode reabrir.' : (!podeGanho() ? 'Ganho (contrato fechado) só o gestor marca.' : null) }, v.etapa),
+      !o ? campo({ k: 'motivoEtapaInicial', l: 'Motivo para criar nesta etapa', max: 300, full: true, req: assistente(),
+        ph: 'Ex.: o cliente já enviou o material por e-mail', dica: assistente() ? `Obrigatório quando a oportunidade já nasce depois de Prospecção (mínimo ${MIN_MOTIVO()} letras).` : 'Opcional: por que a oportunidade já começa nesta etapa.' }, '') : null,
       campo({ k: 'probabilidade', l: 'Probabilidade (%)', t: 'pct', dica: 'Padrão da etapa; pode ajustar.' }, pEdit(v.probabilidade ?? et0.prob)))),
     secao('Valores estimados', 'moeda', el('div', { class: 'grid' },
       campo({ k: 'creditoEstimado', l: 'Crédito estimado (R$)', t: 'money' }, nEdit(v.creditoEstimado)),
-      campo({ k: 'honorarioPct', l: '% honorário', t: 'pct' }, pEdit(v.honorarioPct)),
+      campo({ k: 'honorarioPct', l: '% honorário', t: 'pct', dica: semPct ? MSG_ALCADA.pct : null }, pEdit(v.honorarioPct)),
       fHon,
       campo({ k: 'valorMensal', l: 'Valor mensal (R$/mês)', t: 'money', dica: 'Fee mensal, quando houver.' }, nEdit(v.valorMensal)))),
     secao('Participantes e comissões', 'aperto', blocoParticipantes(v)),
@@ -490,6 +508,7 @@ function formOportunidade(id = null, ctx = null) {
         motivoPerda: raw.etapa === 'perdido' ? raw.motivoPerda : '',
         motivoPerdaTexto: raw.etapa === 'perdido' && raw.motivoPerda === 'Outro' ? raw.motivoPerdaTexto.trim() : '',
         proximaAcao: raw.proximaAcao.trim(), proximaAcaoData: raw.proximaAcaoData, observacoes: raw.observacoes.trim(),
+        ...(!o ? { motivoEtapaInicial: String(raw.motivoEtapaInicial || '').trim() } : {}),
       },
     };
   }
@@ -499,6 +518,7 @@ function formOportunidade(id = null, ctx = null) {
     vis('dataFechamento', raw.etapa === 'ganho');
     vis('dataPerda', raw.etapa === 'perdido'); vis('motivoPerda', raw.etapa === 'perdido');
     vis('motivoPerdaTexto', raw.etapa === 'perdido' && raw.motivoPerda === 'Outro');
+    vis('motivoEtapaInicial', !o && raw.etapa !== 'prospeccao');
     visParticipantes(form, raw);
     const est = D.calcularEstimativas({ ...dados, honorarioManual: manual });
     if (!manual && document.activeElement !== g('honorarioEstimado')) g('honorarioEstimado').value = nEdit(est.honorarioEstimado);
@@ -529,10 +549,16 @@ function formOportunidade(id = null, ctx = null) {
     }
     atualizar();
   });
+  if (semPct) travarPct(form);
   atualizar();
   const m = modalForm({ titulo: o ? 'Editar oportunidade' : 'Nova oportunidade', kind: 'oportunidade', id, ctx, corpo, tamanho: 'lg',
     onSalvar: async fm => {
       const { dados } = valores();
+      if (dados.etapa === 'ganho' && !podeGanho() && o?.etapa !== 'ganho') { setErros(fm, { etapa: MSG_ALCADA.ganho }, MSG_ALCADA.ganho); return false; }
+      if (!o && assistente() && dados.etapa !== 'prospeccao' && (dados.motivoEtapaInicial || '').length < MIN_MOTIVO()) {
+        const msg = `Informe o motivo para criar já em "${etapa(dados.etapa).nome}" (mínimo ${MIN_MOTIVO()} letras).`;
+        setErros(fm, { motivoEtapaInicial: msg }, msg); return false;
+      }
       if (dados.etapa === 'ganho') dados.probabilidade = 100; if (dados.etapa === 'perdido') dados.probabilidade = 0;
       const est = D.calcularEstimativas(dados);
       const val = D.validarOportunidade({ ...(o || {}), ...dados, ...est });
@@ -559,6 +585,7 @@ async function moverEtapa(opId, alvo) {
   const o = oport(opId);
   if (!o || o.etapa === alvo) return;
   if (o.etapa === 'ganho' && !podeReabrir()) { aviso('Contrato fechado', 'Só o gestor pode tirar um contrato da etapa "Fechamento – ganho".'); return; }
+  if (alvo === 'ganho' && !podeGanho()) { aviso('Fechar contrato', MSG_ALCADA.ganho); return; }
   const prob = alvo === 'ganho' ? 100 : alvo === 'perdido' ? 0 : etapa(alvo).prob;
   const cand = { ...o, etapa: alvo, probabilidade: prob };
   const precisa = alvo === 'ganho' || alvo === 'perdido' || !D.validarOportunidade(cand).ok;
@@ -640,6 +667,7 @@ function formEtapa(opId, ctx) {
       }
       return await D.mudarEtapa(opId, alvo, ex) ?? true;
     } });
+  if (!podePct()) travarPct(grid);
   if (ctx.erros) setTimeout(() => setErros(m.formEl, ctx.erros, 'Preencha os campos exigidos para esta etapa.'), 0);
   return m;
 }
@@ -746,9 +774,13 @@ function formCancelar(id, ctx = null) {
   novoForm();
   const grid = el('div', { class: 'grid' },
     el('p', { class: 'full', style: { margin: 0 } }, 'Cancelar a visita em ', el('strong', null, nomeEmp(vi.empresaId)), ' de ', dt(vi.data), '?'),
-    campo({ k: 'motivoCancelamento', l: 'Motivo (opcional)', max: 200, full: true }, ''));
+    campo({ k: 'motivoCancelamento', l: assistente() ? 'Motivo' : 'Motivo (opcional)', req: assistente(), max: 200, full: true }, ''));
   return modalForm({ titulo: 'Cancelar visita', kind: 'cancelar', id, ctx, corpo: grid, rotulo: 'Cancelar visita', tamanho: 'sm',
-    onSalvar: async () => (await D.cancelarVisita(id, lerRaw(grid).motivoCancelamento.trim())) ?? true });
+    onSalvar: async form => {
+      const mot = lerRaw(grid).motivoCancelamento.trim();
+      if (assistente() && mot.length < MIN_MOTIVO()) { const msg = `Informe o motivo do cancelamento (mínimo ${MIN_MOTIVO()} letras).`; setErros(form, { motivoCancelamento: msg }, msg); return false; }
+      return (await D.cancelarVisita(id, mot)) ?? true;
+    } });
 }
 function formReagendar(id, ctx = null) {
   const vi = visita(id);
@@ -793,7 +825,10 @@ function formParceiro(id = null, ctx = null, { aoSalvar = null } = {}) {
   const visPai = () => { fPai.hidden = $('[data-k=categoria]', corpo).value !== 'subparceiro'; };
   $('[data-k=categoria]', corpo).addEventListener('change', visPai); visPai();
   const TIT = { parceiro: 'parceiro', subparceiro: 'subparceiro', indicador: 'indicador de negócio' };
-  if (id && !S.demo && !D.podeAlterarComissaoParceiro()) { const iC = corpo.querySelector('[data-k=comissaoPct]'); if (iC) iC.readOnly = true; }
+  if ((id && !S.demo && !D.podeAlterarComissaoParceiro()) || (!id && assistente())) {
+    const iC = corpo.querySelector('[data-k=comissaoPct]');
+    if (iC) { iC.readOnly = true; if (!id) { const d = iC.closest('.fld')?.querySelector('.dica'); if (d) d.textContent = `Padrão de ${pEdit(D.COMISSAO_PCT_PADRAO ?? 10)}%; só o gestor altera a %.`; } }
+  }
   return modalForm({ titulo: p ? 'Editar ' + TIT[cat0] : 'Novo ' + TIT[cat0], kind: 'parceiro', id, ctx, corpo, aoSalvar,
     onSalvar: async form => {
       const raw = lerRaw(corpo);
@@ -897,6 +932,7 @@ const FORMS = { carteira: formCarteira, empresa: formEmpresa, oportunidade: form
 // ───────────────────────── exclusões ─────────────────────────
 async function excluir(tipo, id) {
   if (!podeEscrever()) return aviso('Excluir', msgBloq());
+  if (!podeExcl()) return aviso('Excluir', MSG_ALCADA.excluir);
   const nomes = { empresa: () => D.nomeEmpresa(empresa(id) || {}), oportunidade: () => oport(id)?.titulo || 'oportunidade', visita: () => 'visita de ' + dt(visita(id)?.data), parceiro: () => parceiro(id)?.nome || 'parceiro' };
   const ok = await confirmar('Excluir', `Excluir "${nomes[tipo]()}"? Esta ação não pode ser desfeita.`, { ok: 'Excluir', perigo: true });
   if (!ok) return;
@@ -1073,6 +1109,13 @@ function contatoLinha(nome, sub, tel, email) {
     tel ? el('div', { class: 'acts' }, el('a', { class: 'btn sm', href: 'tel:+55' + tel }, ico('tel'), D.fmtTelefone(tel)), linkExt(D.linkWhatsApp(tel), 'WhatsApp', 'btn sm')) : null,
     email ? el('a', { class: 'btn sm ghost', href: 'mailto:' + email }, ico('mail'), email) : null);
 }
+// selo "Alterado por <assistente> em dd/mm" (última gravação do registro foi da assistente)
+function seloAssistente(x) {
+  const a = !S.demo && typeof D.alteracaoAssistente === 'function' ? D.alteracaoAssistente(x) : null;
+  if (!a) return null;
+  const quando = a.em ? D.fmtData(D.isoParaDia(a.em)).slice(0, 5) : '';
+  return el('span', { class: 'tag info selo-assist', title: 'Última alteração feita pela assistente' + (a.em ? ' em ' + D.fmtData(D.isoParaDia(a.em)) : '') }, `Alterado por ${a.nome.split(' ')[0]}${quando ? ' em ' + quando : ''}`);
+}
 function detEmpresa(e, c) {
   const links = D.linksCnpj(e.cnpj);
   const ops = ST().oportunidades.filter(o => o.empresaId === e._id && o._carteira === e._carteira);
@@ -1082,7 +1125,7 @@ function detEmpresa(e, c) {
   const tags = el('div', { class: 'chips', style: { marginTop: '10px' } },
     e.regimeTributario ? tag(e.regimeTributario, 'pri') : null,
     consultado ? ((e.simples || e.mei) ? tag(`Optante do Simples${e.mei ? ' · MEI' : ''} – fora do perfil`, 'bad') : tag('Não optante do Simples', 'ok')) : ((e.simples || e.mei) ? tag('Simples/MEI – fora do perfil', 'bad') : null),
-    seloCnpj(e), e.conflitoCnpj ? tag('Conflito de CNPJ', 'bad', true) : null,
+    seloCnpj(e), e.conflitoCnpj ? tag('Conflito de CNPJ', 'bad', true) : null, seloAssistente(e),
     e.situacao && e.situacao !== 'ATIVA' ? tag('Situação: ' + e.situacao, 'bad') : null);
   const meta = el('div', { class: 'meta' },
     (e.municipio || e.uf) ? el('span', null, ico('pin'), el('b', null, [e.municipio, e.uf].filter(Boolean).join('/'))) : null,
@@ -1095,7 +1138,7 @@ function detEmpresa(e, c) {
     btn('Editar', () => formEmpresa(e._id), 'w', { icone: 'lapis' }),
     verDelegar() ? btn('Delegar tarefa', () => formTarefa(null, { carteira: e._carteira, empresaId: e._id }), '', { icone: 'check' }) : null,
     podeTransf() ? btn('Transferir', () => formTransferir(e._id), 'ghost w', { icone: 'troca' }) : null,
-    btn('Excluir', () => excluir('empresa', e._id), 'ghost perigo w', { icone: 'lixo' }));
+    podeExcl() ? btn('Excluir', () => excluir('empresa', e._id), 'ghost perigo w', { icone: 'lixo' }) : null);
   const head = el('div', { class: 'fhead' },
     el('h2', null, D.nomeEmpresa(e)),
     el('div', { class: 'rs' }, [e.razaoSocial && e.razaoSocial !== e.nomeFantasia ? e.razaoSocial : '', 'CNPJ ' + D.fmtCnpj(e.cnpj)].filter(Boolean).join(' · '), ' · ',
@@ -1165,13 +1208,13 @@ function detOport(o, c) {
   const et = etapa(o.etapa);
   const travado = o.etapa === 'ganho' && !podeReabrir();
   const mover = travado ? null : el('select', { 'aria-label': 'Mover para etapa', class: 'w', style: { width: 'auto' }, onchange: ev => { const a = ev.target.value; ev.target.value = ''; if (a) moverEtapa(o._id, a); } },
-    el('option', { value: '' }, 'Mover para…'), D.ETAPAS.filter(x => x.id !== o.etapa).map(x => el('option', { value: x.id }, x.nome)));
+    el('option', { value: '' }, 'Mover para…'), D.ETAPAS.filter(x => x.id !== o.etapa && (podeGanho() || x.id !== 'ganho')).map(x => el('option', { value: x.id }, x.nome)));
   const ordem = et.ordem || 0;
   const passos = D.ETAPAS.filter(x => x.id !== 'perdido' && x.id !== 'ganho');
   const head = el('div', { class: 'fhead', style: { '--etc': corEtapa(o.etapa) } },
     el('h2', null, o.titulo || o.tese),
     el('div', { class: 'rs' }, lk(nomeEmp(o.empresaId), () => abrirPainel('empresa', o.empresaId)), gestor() ? ' · ' + nomeExec(o._carteira) : ''),
-    el('div', { class: 'chips', style: { margin: '10px 0' } }, el('span', { class: 'tag', style: { color: corEtapa(o.etapa) } }, el('span', { class: 'dot' }), et.nome), alertasOp(o)),
+    el('div', { class: 'chips', style: { margin: '10px 0' } }, el('span', { class: 'tag', style: { color: corEtapa(o.etapa) } }, el('span', { class: 'dot' }), et.nome), alertasOp(o), seloAssistente(o)),
     o.etapa !== 'perdido' ? el('div', { class: 'stepper', 'aria-hidden': 'true' }, [...passos, etapa('ganho')].map(x => el('i', { class: (x.ordem <= ordem) ? 'on' : '' }))) : null,
     o.etapa !== 'perdido' ? el('div', { class: 'stepper-l' }, el('span', null, 'Prospecção'), el('span', null, 'Fechamento')) : null,
     el('div', { class: 'acts', style: { marginBottom: '16px' } },
@@ -1198,7 +1241,8 @@ function detOport(o, c) {
     ['Proposta', o.propostaLink ? linkExt(o.propostaLink, 'Abrir proposta') : ''], ['Valor da proposta', o.propostaValor ? brl(o.propostaValor) : ''],
     ['Próxima ação', o.proximaAcao ? el('span', null, o.proximaAcao + (o.proximaAcaoData ? ' – ' + D.fmtData(o.proximaAcaoData) : ''), o.proximaAcaoData && o.proximaAcaoData < D.hojeISO() && etapa(o.etapa).aberta !== false && o.etapa !== 'ganho' && o.etapa !== 'perdido' ? el('span', { class: 'venc' }, ' · vencida ' + quandoRel(o.proximaAcaoData, D.hojeISO())) : null) : ''],
     ['Fechamento', o.dataFechamento ? D.fmtData(o.dataFechamento) : ''], ['Perda', o.dataPerda ? D.fmtData(o.dataPerda) : ''],
-    ['Motivo da perda', [o.motivoPerda, o.motivoPerdaTexto].filter(Boolean).join(' – ')], ['Observações', o.observacoes]]);
+    ['Motivo da perda', [o.motivoPerda, o.motivoPerdaTexto].filter(Boolean).join(' – ')],
+    o.motivoEtapaInicial ? ['Criada nesta etapa porque', o.motivoEtapaInicial] : null, ['Observações', o.observacoes]]);
   const vs = ST().visitas.filter(v => v.oportunidadeId === o._id);
   const evs = [...eventosOport(o).map(x => ({ ...x, onClick: null })), ...vs.map(eventoVisita)];
   c.append(head, el('div', { class: 'fbody' }, minis, card('Detalhes', info), card('Histórico', linhaTempo(evs), { cnt: evs.length })));
@@ -1222,7 +1266,7 @@ function detVisita(v, c) {
       ag ? btn('Reagendar', () => formReagendar(v._id), 'w') : null,
       ag ? btn('Cancelar visita', () => formCancelar(v._id), 'w') : null,
       ag ? btn('Editar', () => formVisita(v._id), 'ghost w', { icone: 'lapis' }) : null,
-      btn('Excluir', () => excluir('visita', v._id), 'ghost perigo w', { icone: 'lixo' })));
+      podeExcl() ? btn('Excluir', () => excluir('visita', v._id), 'ghost perigo w', { icone: 'lixo' }) : null));
   c.append(head, el('div', { class: 'fbody' }, card('Detalhes', dl([['Empresa', lk(nomeEmp(v.empresaId), () => abrirPainel('empresa', v.empresaId))],
     ['Data', dt(v.data) + (v.hora ? ' às ' + v.hora : '')], ['Tipo', v.tipo], ['Status', v.status],
     ['Oportunidade', v.oportunidadeId && oport(v.oportunidadeId) ? lk(oport(v.oportunidadeId).titulo || 'Abrir', () => abrirPainel('oportunidade', v.oportunidadeId)) : ''],
@@ -1252,7 +1296,7 @@ function detParceiro(p, c) {
       btn('Nova oportunidade', () => formOportunidade(null, catParc(p) === 'parceiro' ? { parceiroId: p._id } : catParc(p) === 'subparceiro' ? { subparceiroId: p._id } : { indicadorId: p._id }), 'w', { icone: 'mais' }),
       p.telefone ? linkExt(D.linkWhatsApp(p.telefone), 'WhatsApp', 'btn') : null,
       podeExclParc() ? btn('Excluir', () => excluir('parceiro', p._id), 'ghost perigo w', { icone: 'lixo' })
-        : (p.ativo !== false ? btn('Inativar', () => inativarParceiro(p._id), 'ghost w', { title: 'Só o gestor exclui parceiros; inativar tira o parceiro das novas oportunidades.' }) : null)));
+        : (p.ativo !== false && (S.demo || D.podeEditarParceiro(p)) ? btn('Inativar', () => inativarParceiro(p._id), 'ghost w', { title: 'Só o gestor exclui parceiros; inativar tira o parceiro das novas oportunidades.' }) : null)));
   c.append(head, el('div', { class: 'fbody' },
     el('div', { class: 'minis' },
       el('div', null, 'Empresas indicadas', el('b', null, String(indic.length))),
@@ -1417,6 +1461,8 @@ function telaInicio() {
   const cPend = card('Pendências', pend.length ? el('div', { class: 'lista pend' }, vis.map(itemPend),
     pend.length > LIM ? el('div', { class: 'mais' }, btn(S.pendTodas ? 'Mostrar menos' : `Ver todas (${pend.length})`, () => { S.pendTodas = !S.pendTodas; render(); }, 'sm ghost')) : null)
     : vazioBonito(vz('Tudo em dia', 'oportunidades', 'visitas'), 'Nenhuma visita sem resultado, follow-up vencido ou negócio parado.'), { id: 'h-pend', flush: true, cnt: pend.length });
+  // alterações feitas pela assistente na carteira de quem está logado (executivo dono / gestor na própria carteira)
+  const cAlt = blocoAlteracoes();
   // conflitos (gestor)
   const cConf = gestor() && P.conflitosCnpj.length ? card('Conflitos de CNPJ', el('div', { class: 'lista' }, P.conflitosCnpj.map(cf => el('div', { class: 'item' },
     el('div', { style: { flex: '1 1 200px' } }, el('strong', { class: 'num' }, D.fmtCnpj(cf.cnpj)),
@@ -1439,7 +1485,55 @@ function telaInicio() {
     el('div', { style: { flex: 1, fontSize: '14px' } }, el('strong', null, `${P.cnpjPendentes} CNPJ${P.cnpjPendentes > 1 ? 's' : ''} aguardando consulta`), el('div', { style: { color: 'var(--mut)', fontSize: '13px' } }, 'Consulta em lote pendente: peça ao Claude a consulta do cartão CNPJ.')),
     btn('Ver', () => { Object.assign(S.emp, { pendente: true, erro: false }); location.hash = '#empresas'; }, 'sm'))) : null;
   return el('div', null, head, kpisMes(Number(h.slice(0, 4)), Number(h.slice(5, 7))),
-    el('div', { class: 'grid2' }, el('div', { class: 'stack' }, gestor() ? null : cTar, cAgenda, cPend, cConf), el('div', { class: 'stack' }, gestor() ? cTar : null, cFunil, cRank, cCnpj)));
+    el('div', { class: 'grid2' }, el('div', { class: 'stack' }, gestor() ? null : cTar, cAlt, cAgenda, cPend, cConf), el('div', { class: 'stack' }, gestor() ? cTar : null, cFunil, cRank, cCnpj)));
+}
+// ───────── alterações da assistente (auditoria) ─────────
+const ROT_TAB_ALT = { empresas: 'empresa', oportunidades: 'oportunidade', visitas: 'visita', parceiros: 'parceiro', delegacoes: 'tarefa', listas_status: 'lista' };
+const ROT_CAMPO = { razaoSocial: 'razão social', nomeFantasia: 'nome fantasia', telefone: 'telefone', email: 'e-mail', municipio: 'município', uf: 'UF', segmento: 'segmento',
+  regimeTributario: 'regime', contatos: 'contatos', observacoes: 'observações', etapa: 'etapa', probabilidade: 'probabilidade', creditoEstimado: 'crédito estimado',
+  honorarioEstimado: 'honorário', valorMensal: 'valor mensal', previsaoFechamento: 'previsão', proximaAcao: 'próxima ação', proximaAcaoData: 'data da próxima ação',
+  motivoPerda: 'motivo da perda', parceiroId: 'parceiro', subparceiroId: 'subparceiro', indicadorId: 'indicador', status: 'status', data: 'data', hora: 'hora',
+  resultado: 'resultado', proximoPasso: 'próximo passo', motivoCancelamento: 'motivo do cancelamento', objetivo: 'objetivo', titulo: 'título', tese: 'tese',
+  cnpj: 'CNPJ', cnpjStatus: 'consulta CNPJ', parceiroOrigemId: 'parceiro de origem', cobrancas: 'cobrança', prazo: 'prazo', cnpjs: 'CNPJs', motivo: 'motivo' };
+const IGN_CAMPO = new Set(['valorPonderado', 'valorMensalPonderado', 'comissaoParceiroEstimada', 'comissaoParceiroMensal', 'comissaoSubparceiroEstimada', 'comissaoSubparceiroMensal',
+  'comissaoIndicadorEstimada', 'comissaoIndicadorMensal', 'comissaoTotalEstimada', 'comissaoTotalMensal', 'cnpjFonte', 'cnpjConsultadoEm', 'cnpjErro', 'id', 'carteiraId']);
+function nomeRegistroAlt(a) {
+  if (a.tabela === 'empresas') return empresa(a.registroId) ? D.nomeEmpresa(empresa(a.registroId)) : (a.depois.razaoSocial || a.depois.nomeFantasia || 'empresa');
+  if (a.tabela === 'oportunidades') { const o = oport(a.registroId); return o ? (o.titulo || o.tese) + ' · ' + nomeEmp(o.empresaId) : 'oportunidade'; }
+  if (a.tabela === 'visitas') { const v = visita(a.registroId); return v ? 'visita · ' + nomeEmp(v.empresaId) + ' · ' + dt(v.data) : 'visita'; }
+  if (a.tabela === 'parceiros') return parceiro(a.registroId)?.nome || a.depois.nome || 'parceiro';
+  if (a.tabela === 'delegacoes') return tarefa(a.registroId)?.titulo || a.depois.titulo || 'tarefa';
+  if (a.tabela === 'listas_status') return 'lista ' + a.registroId;
+  return a.registroId;
+}
+function resumoAlt(a) {
+  const cs = a.campos.filter(k => !IGN_CAMPO.has(k));
+  const acao = a.acao === 'criar' ? 'cadastrou' : a.acao === 'descartar' ? 'descartou da' : 'alterou';
+  const det = a.acao === 'descartar' ? `${(a.depois.cnpjs || []).length} CNPJ(s) · motivo: ${a.depois.motivo || ''}`
+    : a.acao === 'editar' && cs.length ? cs.slice(0, 5).map(k => ROT_CAMPO[k] || k).join(', ') + (cs.length > 5 ? '…' : '')
+    : (a.depois.etapa && a.tabela === 'oportunidades' ? 'etapa ' + etapa(a.depois.etapa).nome + (a.depois.motivoEtapaInicial ? ' · motivo: ' + a.depois.motivoEtapaInicial : '') : '');
+  return { acao, det };
+}
+function abrirAlt(a) {
+  const tipo = { empresas: 'empresa', oportunidades: 'oportunidade', visitas: 'visita', parceiros: 'parceiro' }[a.tabela];
+  if (tipo && ({ empresa, oportunidade: oport, visita, parceiro })[tipo](a.registroId)) abrirPainel(tipo, a.registroId);
+  else if (a.tabela === 'delegacoes') location.hash = '#tarefas';
+}
+function itemAlteracao(a, { comCarteira = false } = {}) {
+  const { acao, det } = resumoAlt(a);
+  const quando = a.em ? D.fmtData(D.isoParaDia(a.em)).slice(0, 5) + ' ' + new Date(a.em).toTimeString().slice(0, 5) : '';
+  return el('div', { class: 'item alt', 'data-id': String(a.id) },
+    el('button', { type: 'button', class: 'main', onclick: () => abrirAlt(a) },
+      el('strong', null, `${(a.porNome || 'Assistente').split(' ')[0]} ${acao} ${ROT_TAB_ALT[a.tabela] || a.tabela}: ${nomeRegistroAlt(a)}`),
+      el('span', { class: 'sub' }, [quando, det, comCarteira && a.carteira ? nomeExec(a.carteira) : ''].filter(Boolean).join(' · '))));
+}
+function blocoAlteracoes() {
+  if (S.demo || assistente() || !me()) return null;
+  const ls = (D.STORE.alteracoes || []);
+  if (!ls.length) return null;
+  return card('Alterações na sua carteira', el('div', { class: 'lista' }, ls.slice(0, 8).map(a => itemAlteracao(a)),
+    ls.length > 8 ? el('div', { class: 'mais', style: { padding: '10px 20px' } }, `+ ${ls.length - 8} alterações`) : null),
+  { id: 'h-alt', flush: true, cnt: ls.length, extra: btn('Marcar como visto', async ev => { const b = ev?.currentTarget; if (b) b.disabled = true; try { await D.marcarAlteracoesVistas(); toast('Alterações marcadas como vistas'); } catch (e) { aviso('Alterações', msgErro(e)); if (b) b.disabled = false; } }, 'sm ghost', { icone: 'check' }) });
 }
 
 // ───────────────────────── TELA: FUNIL ─────────────────────────
@@ -1502,10 +1596,6 @@ function telaFunil() {
 }
 function menuCartao(ancora, o, prox) {
   const travado = o.etapa === 'ganho' && !podeReabrir();
-  if (assistente()) return abrirMenu(ancora, [
-    { texto: 'Abrir', icone: 'seta', acao: () => abrirPainel('oportunidade', o._id) },
-    { texto: 'Ver empresa', icone: 'predio', acao: () => abrirPainel('empresa', o.empresaId) },
-    { texto: 'Delegar tarefa', icone: 'check', acao: () => formTarefa(null, { carteira: o._carteira, empresaId: o.empresaId, oportunidadeId: o._id }) }]);
   const itens = [
     { texto: 'Abrir', icone: 'seta', acao: () => abrirPainel('oportunidade', o._id) },
     { texto: 'Editar', icone: 'lapis', acao: () => formOportunidade(o._id) },
@@ -1516,7 +1606,10 @@ function menuCartao(ancora, o, prox) {
   if (travado) itens.push({ texto: 'Contrato fechado: só o gestor altera a etapa', icone: 'info', desab: true });
   else {
     itens.push({ titulo: 'Mover para' });
-    for (const x of D.ETAPAS) if (x.id !== o.etapa) itens.push({ texto: x.nome, ponto: corEtapa(x.id), dataset: { etapa: x.id }, acao: () => moverEtapa(o._id, x.id) });
+    for (const x of D.ETAPAS) if (x.id !== o.etapa) {
+      if (x.id === 'ganho' && !podeGanho()) itens.push({ texto: x.nome + ' (só o gestor)', icone: 'info', desab: true });
+      else itens.push({ texto: x.nome, ponto: corEtapa(x.id), dataset: { etapa: x.id }, acao: () => moverEtapa(o._id, x.id) });
+    }
   }
   abrirMenu(ancora, itens);
 }
@@ -1560,7 +1653,7 @@ function cartaoOp(o, prox) {
     el('div', { class: 'rod' },
       chipsParticipantes(o, true),
       quando),
-    !travado && prox && !assistente() ? btn('Avançar ›', () => moverEtapa(o._id, prox.id), 'sm av', { title: 'Mover para ' + prox.nome }) : null);
+    !travado && prox && (podeGanho() || prox.id !== 'ganho') ? btn('Avançar ›', () => moverEtapa(o._id, prox.id), 'sm av', { title: 'Mover para ' + prox.nome }) : null);
   c.addEventListener('dragstart', ev => { arrastando = o._id; ev.dataTransfer.setData('text/plain', o._id); ev.dataTransfer.effectAllowed = 'move'; });
   c.addEventListener('dragend', () => { arrastando = null; $$('.col.over').forEach(x => x.classList.remove('over')); });
   return c;
@@ -1787,6 +1880,7 @@ function telaRelatorios() {
   const abrirOp = l => abrirPainel('oportunidade', l.id);
   return el('div', null, head, kpisMes(F.ano, F.mes), charts,
     el('h2', { style: { margin: '28px 0 12px', fontSize: '16px' } }, 'Outros indicadores'), mets,
+    cardFeitoAssistente(),
     gestor() ? bloco('executivos', 'Por executivo', colsExec, linhasExecVis, null, linhasExec.filter(l => !linhasExecVis.includes(l)).map(l => l.nome)) : null,
     bloco('parceiros', 'Por parceiro, subparceiro e indicador', [C('nome', 'Nome'), C('categoriaNome', 'Categoria'), C('contasComoParceiro', 'Como parceiro', 'numero'), C('contasComoSubparceiro', 'Como subparc.', 'numero'),
       C('contasComoIndicador', 'Como indicador', 'numero'), C('fechados', 'Fechados', 'numero'), C('honorarioFechado', 'Honorário das contas', 'moeda'),
@@ -1803,6 +1897,23 @@ function telaRelatorios() {
     bloco('motivos', 'Motivos de perda', [C('motivo', 'Motivo'), C('quantidade', 'Qtde', 'numero'), C('pct', '%', 'pct')], r.motivosPerda || []));
 }
 
+// gestor: filtro "Feito pela assistente" (auditoria), respeitando o seletor de executivo
+function cardFeitoAssistente() {
+  if (!dono() || S.demo || typeof D.listarAlteracoesAssistente !== 'function') return null;
+  const ex = exec() || '', F = S.fpa || (S.fpa = { chave: null, itens: null, erro: '', carregando: false });
+  if (F.chave !== ex && !F.carregando) {
+    F.carregando = true; F.erro = '';
+    D.listarAlteracoesAssistente({ carteira: ex || null, limite: 200 })
+      .then(r => { F.itens = r; F.chave = ex; }).catch(e => { F.erro = msgErro(e); F.chave = ex; })
+      .finally(() => { F.carregando = false; if (S.rota === 'relatorios') agendarRender(); });
+  }
+  const atualizar = btn('Atualizar', () => { F.chave = null; render(); }, 'sm ghost');
+  const corpo = F.erro ? el('div', { class: 'geral', role: 'alert' }, F.erro)
+    : !F.itens ? el('p', { class: 'dica', style: { padding: '12px 20px' } }, 'Carregando…')
+    : F.itens.length ? el('div', { class: 'lista' }, F.itens.slice(0, 60).map(a => itemAlteracao(a, { comCarteira: !ex })))
+    : vazioBonito('Nada feito pela assistente', ex ? 'Nenhuma alteração da assistente nesta carteira.' : 'Quando a assistente cadastrar ou editar algo, aparece aqui.', { icone: 'check', neutro: true });
+  return card('Feito pela assistente', corpo, { id: 'rel-assist', flush: true, cnt: F.itens ? F.itens.length : null, extra: atualizar });
+}
 const TELAS = { listas: () => telaListas(), usuarios: () => telaUsuarios(), tarefas: telaTarefas, inicio: telaInicio, funil: telaFunil, empresas: telaEmpresas, agenda: telaAgenda, parceiros: telaParceiros, relatorios: telaRelatorios };
 
 
@@ -1870,6 +1981,23 @@ function formConcluirTarefa(id) {
   return modalForm({ titulo: 'Concluir tarefa', kind: 'concluirTarefa', id, corpo: grid, tamanho: 'sm', rotulo: 'Concluir', permitir: () => podeConcluirTarefa(t),
     onSalvar: async () => (await D.concluirDelegacao(id, lerRaw(grid).comentarioConclusao.trim())) ?? true });
 }
+const podeCobrarTarefa = t => !S.demo && typeof D.podeCobrarDelegacao === 'function' && D.podeCobrarDelegacao(t) && podeGravarTarefa();
+function formCobrarTarefa(id) {
+  const t = tarefa(id);
+  if (!t) return aviso('Tarefa', TRAD.nao_encontrado);
+  novoForm();
+  const grid = el('div', { class: 'grid' }, el('p', { class: 'full', style: { margin: 0 } }, 'Cobrar ', el('strong', null, nomeExec(t._carteira)), ': ', el('strong', null, t.titulo), t.prazo ? ' · prazo ' + D.fmtData(t.prazo) : ''),
+    campo({ k: 'nota', l: 'Lembrete (opcional)', t: 'textarea', max: 300, full: true, ph: 'Ex.: o cliente ligou pedindo retorno' }, ''),
+    el('p', { class: 'dica full' }, 'A cobrança fica registrada na tarefa com data e quem cobrou; o executivo vê no Início dele.'));
+  return modalForm({ titulo: 'Cobrar tarefa', kind: 'cobrarTarefa', id, corpo: grid, tamanho: 'sm', rotulo: 'Registrar cobrança', permitir: () => podeCobrarTarefa(t),
+    onSalvar: async () => (await D.cobrarDelegacao(id, lerRaw(grid).nota.trim())) ?? true });
+}
+function textoCobrancas(t) {
+  const cs = typeof D.cobrancasDelegacao === 'function' ? D.cobrancasDelegacao(t) : [];
+  if (!cs.length) return '';
+  const u = cs[cs.length - 1], quem = S.demo ? '' : nomeExec(u.por).split(' ')[0];
+  return `Cobrada ${cs.length > 1 ? cs.length + '× · última ' : ''}${quem ? 'por ' + quem + ' ' : ''}em ${D.fmtData(D.isoParaDia(u.em)).slice(0, 5)}${u.nota ? ' – ' + u.nota : ''}`;
+}
 async function cancelarTarefa(id) {
   if (S.demo) return aviso('Cancelar tarefa', MSG_DEMO);
   if (!await confirmar('Cancelar tarefa', 'Cancelar esta tarefa? Ela continua no histórico como cancelada.', { ok: 'Cancelar tarefa', cancelar: 'Voltar' })) return;
@@ -1883,7 +2011,8 @@ async function excluirTarefa(id) {
 function itemTarefa(t, { comExecutivo = false } = {}) {
   const sub = [t.empresaId ? nomeEmp(t.empresaId) : '', t.oportunidadeId ? (oport(t.oportunidadeId)?.tese || '') : '', comExecutivo ? nomeExec(t._carteira) : '',
     t.status === 'concluida' && t.concluidaPor ? 'Concluída por ' + (S.demo ? (S.demo.nomes[t.concluidaPor]?.nome || nomeExec(t.concluidaPor)) : nomeExec(t.concluidaPor)) : '',
-    t.status === 'concluida' && t.comentarioConclusao ? 'Comentário: ' + t.comentarioConclusao : '', t.descricao && t.status === 'aberta' ? t.descricao : ''].filter(Boolean).join(' · ');
+    t.status === 'concluida' && t.comentarioConclusao ? 'Comentário: ' + t.comentarioConclusao : '', t.descricao && t.status === 'aberta' ? t.descricao : '',
+    t.status === 'aberta' ? textoCobrancas(t) : ''].filter(Boolean).join(' · ');
   const aberta = t.status === 'aberta';
   return el('div', { class: 'item tarefa', 'data-id': t._id, 'data-status': t.status },
     el('button', { type: 'button', class: 'main', onclick: () => t.empresaId ? abrirPainel('empresa', t.empresaId) : (verDelegar() && aberta ? formTarefa(t._id) : null) },
@@ -1891,6 +2020,7 @@ function itemTarefa(t, { comExecutivo = false } = {}) {
       el('strong', null, t.titulo), sub ? el('span', { class: 'sub' }, sub) : null),
     el('div', { class: 'ia' },
       aberta && podeConcluirTarefa(t) ? btn('Concluir', () => formConcluirTarefa(t._id), verDelegar() ? 'sm' : 'sm pri') : null,
+      aberta && podeCobrarTarefa(t) ? btn('Cobrar', () => formCobrarTarefa(t._id), 'sm', { title: 'Registrar cobrança (data e autor) nesta tarefa' }) : null,
       aberta && verDelegar() ? btn('Editar', () => formTarefa(t._id), 'sm ghost') : null,
       aberta && verDelegar() ? btn('Cancelar', () => cancelarTarefa(t._id), 'sm ghost') : null,
       podeExcluirTarefa() ? btn('Excluir', () => excluirTarefa(t._id), 'sm ghost perigo') : null));
@@ -2160,11 +2290,23 @@ function formDistribuir() {
     return true;
   } });
 }
-async function descartarSel() {
+// descarte com motivo (obrigatório para a assistente; o gestor pode reativar depois)
+function descartarSel() {
   const cnpjs = [...S.lis.sel];
-  if (!await confirmar('Descartar da lista', `Marcar ${plural(cnpjs.length, 'empresa', 'empresas')} como descartada${cnpjs.length === 1 ? '' : 's'}? Elas saem das "livres" (dá para reativar depois).`, { ok: 'Descartar', perigo: true })) return;
-  try { const r = await D.descartarDaLista(S.lis.lista, cnpjs); toast(`${r.descartadas} descartada(s)`); S.lis.sel = new Set(); await atualizarIndicadoresLista(); buscarListaUi(); }
-  catch (e) { aviso('Listas', msgErro(e)); }
+  const exige = assistente();
+  novoForm();
+  const corpo = el('div', { class: 'grid' },
+    el('p', { class: 'full', style: { margin: 0 } }, `Marcar ${plural(cnpjs.length, 'empresa', 'empresas')} como descartada${cnpjs.length === 1 ? '' : 's'}? Elas saem das "livres"` + (exige ? ' (o gestor pode reativar).' : ' (dá para reativar depois).')),
+    campo({ k: 'motivo', l: exige ? 'Motivo do descarte' : 'Motivo do descarte (opcional)', req: exige, max: 200, full: true, ph: 'Ex.: empresa fechou / já atendida pelo contador' }, ''));
+  modalForm({ titulo: 'Descartar da lista', kind: 'descartar', corpo, rotulo: `Descartar ${cnpjs.length}`, tamanho: 'sm', permitir: () => D.podeDescartarLista(),
+    onSalvar: async form => {
+      const motivo = lerRaw(corpo).motivo.trim();
+      if (exige && motivo.length < MIN_MOTIVO()) { const msg = `Informe o motivo do descarte (mínimo ${MIN_MOTIVO()} letras).`; setErros(form, { motivo: msg }, msg); return false; }
+      const r = await D.descartarDaLista(S.lis.lista, cnpjs, { motivo });
+      S.lis.sel = new Set(); await atualizarIndicadoresLista(); buscarListaUi();
+      setTimeout(() => toast(`${r.descartadas} descartada(s)`), 0);
+      return true;
+    } });
 }
 async function reativarSel() {
   try { const n = await D.reativarDaLista(S.lis.lista, [...S.lis.sel]); toast(`${n} reativada(s)`); S.lis.sel = new Set(); await atualizarIndicadoresLista(); buscarListaUi(); }
@@ -2214,12 +2356,14 @@ function telaListas() {
     kpiCard('Contratos', 'trofeu', n0(ind.contratos), '', ind.honorarioFechado ? brl(ind.honorarioFechado) + ' de honorário' : '')) : null;
   const res = f.res, itens = res?.itens || [];
   const podeDist = dono() && !S.demo && podeEscrever();
-  const selecionaveis = itens.filter(i => i.status === 'livre' || i.status === 'descartada');
+  const podeDesc = !S.demo && podeEscrever() && typeof D.podeDescartarLista === 'function' && D.podeDescartarLista();
+  const podeSel = podeDist || podeDesc;   // assistente: seleciona só para descartar (com motivo)
+  const selecionaveis = itens.filter(i => i.status === 'livre' || (podeDist && i.status === 'descartada'));
   const todasSel = selecionaveis.length > 0 && selecionaveis.every(i => f.sel.has(i.cnpj));
   const marcar = (cnpj, v) => { if (v) f.sel.add(cnpj); else f.sel.delete(cnpj); render(); };
   const stTag = i => i.status === 'distribuida' ? tag(i.carteira ? nomeExec(i.carteira) : 'Distribuída', 'ok') : i.status === 'descartada' ? tag('Descartada', 'bad') : tag('Livre', 'info');
-  const linhas = itens.map(i => el('div', { class: 'item cols-lis' + (podeDist ? ' sel' : '') },
-    podeDist ? el('span', { class: 'c k' }, (i.status === 'livre' || i.status === 'descartada') ? el('input', { type: 'checkbox', 'aria-label': 'Selecionar ' + (i.razaoSocial || i.cnpj), checked: f.sel.has(i.cnpj), onchange: ev => marcar(i.cnpj, ev.target.checked) }) : null) : null,
+  const linhas = itens.map(i => el('div', { class: 'item cols-lis' + (podeSel ? ' sel' : '') },
+    podeSel ? el('span', { class: 'c k' }, selecionaveis.includes(i) ? el('input', { type: 'checkbox', 'aria-label': 'Selecionar ' + (i.razaoSocial || i.cnpj), checked: f.sel.has(i.cnpj), onchange: ev => marcar(i.cnpj, ev.target.checked) }) : null) : null,
     el('div', { class: 'main' }, el('strong', null, i.nomeFantasia || i.razaoSocial || D.fmtCnpj(i.cnpj)),
       el('span', { class: 'sub num' }, [D.fmtCnpj(i.cnpj), i.nomeFantasia && i.razaoSocial ? i.razaoSocial : '', i.matrizFilial].filter(Boolean).join(' · '))),
     el('span', { class: 'c' }, [i.municipio, i.uf].filter(Boolean).join('/')),
@@ -2228,10 +2372,10 @@ function telaListas() {
     el('span', { class: 'c xm' }, i.telefone ? D.fmtTelefone(i.telefone) : (i.email || '—')),
     el('span', { class: 'c k' }, stTag(i))));
   const nSel = f.sel.size;
-  const barraSel = podeDist ? el('div', { class: 'tbar' },
+  const barraSel = podeSel ? el('div', { class: 'tbar' },
     el('label', { class: 'fchip' }, el('input', { type: 'checkbox', checked: todasSel, disabled: !selecionaveis.length, onchange: ev => { for (const i of selecionaveis) { if (ev.target.checked) f.sel.add(i.cnpj); else f.sel.delete(i.cnpj); } render(); } }), 'Selecionar a página'),
-    btn(`Distribuir${nSel ? ' (' + nSel + ')' : ''}`, formDistribuir, 'pri', { disabled: !nSel, icone: 'users' }),
-    f.status === 'descartada' ? btn(`Reativar${nSel ? ' (' + nSel + ')' : ''}`, reativarSel, '', { disabled: !nSel }) : btn(`Descartar${nSel ? ' (' + nSel + ')' : ''}`, descartarSel, 'ghost', { disabled: !nSel }),
+    podeDist ? btn(`Distribuir${nSel ? ' (' + nSel + ')' : ''}`, formDistribuir, 'pri', { disabled: !nSel, icone: 'users' }) : null,
+    f.status === 'descartada' ? (podeDist ? btn(`Reativar${nSel ? ' (' + nSel + ')' : ''}`, reativarSel, '', { disabled: !nSel }) : null) : btn(`Descartar${nSel ? ' (' + nSel + ')' : ''}`, descartarSel, 'ghost', { disabled: !nSel }),
     nSel ? btn('Limpar seleção', () => { f.sel = new Set(); render(); }, 'sm ghost') : null) : null;
   const total = res?.total || 0, ini = f.pagina * POR_PAG;
   const pag = total > POR_PAG ? el('div', { class: 'tbar pag' },
@@ -2242,10 +2386,10 @@ function telaListas() {
     : (!res && f.carregando) ? el('div', { class: 'load' }, el('div', { class: 'spin' }), el('p', null, 'Buscando…'))
     : !itens.length ? el('div', { class: 'card' }, vazioBonito('Nenhuma empresa com estes filtros', 'Troque o município, o regime ou a situação.', { icone: 'filtro', neutro: true }))
     : el('div', { class: 'tabela' + (f.carregando ? ' carregando' : '') },
-      el('div', { class: 'thead cols-lis' + (podeDist ? ' sel' : '') }, podeDist ? el('span', null, '') : null, el('span', null, 'Empresa'), el('span', null, 'Cidade'), el('span', null, 'Regime'), el('span', { class: 'xm' }, 'Atividade'), el('span', { class: 'xm' }, 'Contato'), el('span', null, 'Situação')),
+      el('div', { class: 'thead cols-lis' + (podeSel ? ' sel' : '') }, podeSel ? el('span', null, '') : null, el('span', null, 'Empresa'), el('span', null, 'Cidade'), el('span', null, 'Regime'), el('span', { class: 'xm' }, 'Atividade'), el('span', { class: 'xm' }, 'Contato'), el('span', null, 'Situação')),
       el('div', { class: 'lista' }, linhas));
   return el('div', null, head, tb, fil, kp, barraSel, corpo, pag,
-    !podeDist && !S.demo ? el('p', { class: 'dica' }, assistente() ? 'Visão da assistente: consulte e exporte; a distribuição é feita pelo gestor.' : '') : null);
+    !podeDist && !S.demo ? el('p', { class: 'dica' }, assistente() ? 'Assistente: consulte, exporte e descarte (com motivo). A distribuição e a reativação são feitas pelo gestor.' : '') : null);
 }
 
 // ───────────────────────── render geral ─────────────────────────
@@ -2289,7 +2433,7 @@ function agendarRender(_x, dados = false) {
 }
 function render(viaAgenda = false) {
   const muds = mudou, forc = forcar || !viaAgenda; mudou = new Set(); forcar = false;
-  document.body.classList.toggle('ro', S.st.estado === 'somente_leitura' || (S.pronto && assistente()));
+  document.body.classList.toggle('ro', S.st.estado === 'somente_leitura');
   renderBanner();
   document.body.classList.toggle('off', S.st.estado === 'offline');
   // painelHoje: uma vez por render, e só se dados relevantes, executivo, dia ou modo mudaram
@@ -2356,13 +2500,13 @@ function renderTopo() {
 }
 function renderBanner() {
   const b = $('#banner'); let { txt = '', cls = '' } = S.bannerSt || {};
-  if (!txt && S.pronto && assistente()) { txt = 'Visão unificada – somente leitura. Você pode delegar tarefas aos executivos.'; cls = 'info'; }
+  if (!txt && S.pronto && assistente() && !S.demo) { txt = 'Visão unificada: você cadastra e edita em qualquer carteira. Ganho, % de comissão, transferências e exclusões ficam com o gestor.'; cls = 'info'; }
   b.className = 'banner' + (txt ? ' on ' + cls : ''); b.textContent = txt;
 }
 const ROT_EST = { conectando: 'Conectando…', carregando: 'Carregando…', pronto: 'Conectado', offline: 'Sem conexão', somente_leitura: 'Somente leitura', sem_acesso: 'Sem acesso', sem_login: 'Desconectado', redefinir_senha: 'Nova senha' };
 function renderStatus(st) {
   S.st = { estado: st?.estado || 'carregando', lento: !!st?.lento, mensagem: st?.mensagem || '', motivo: st?.motivo || '' };
-  if (['sem_login', 'redefinir_senha', 'sem_acesso'].includes(S.st.estado)) { S.pronto = false; S.restaurado = true; S.usuariosLidos = false; S.lis.lista = ''; S.lis.auto = false; }
+  if (['sem_login', 'redefinir_senha', 'sem_acesso'].includes(S.st.estado)) { S.pronto = false; S.restaurado = true; S.usuariosLidos = false; S.lis.lista = ''; S.lis.auto = false; S.fpa = null; }
   // I-1: só considera os dados prontos depois que o data.js passou por "pronto" (nunca por erro de rede na carga)
   if (!S.pronto && S.conectado && (typeof D.jaPronto === 'function' ? D.jaPronto() : ['pronto', 'offline', 'somente_leitura'].includes(S.st.estado))) S.pronto = true;
   const e = S.st.estado;
