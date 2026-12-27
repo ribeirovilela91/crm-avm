@@ -26,7 +26,7 @@ const S = {
   vis: { modo: 'semana', dia: hoje0, status: '', de: '', ate: '' },
   par: { q: '', ativo: 'ativos', cat: '' },
   rel: { ano: Number(hoje0.slice(0, 4)), mes: Number(hoje0.slice(5, 7)), parceiro: '' },
-  pendTodas: false, demo: null, tema: '',
+  pendTodas: false, demo: null, tema: 'light',
   hot: {}, restaurado: false,
 };
 
@@ -2702,8 +2702,9 @@ function restaurarHot() {
 
 // ───────────────────────── casca, eventos e início ─────────────────────────
 function aplicarTema(t) {
-  S.tema = ['light', 'dark'].includes(t) ? t : '';
-  if (S.tema) document.documentElement.dataset.theme = S.tema; else delete document.documentElement.dataset.theme;
+  // claro é o padrão da casa (não segue o modo escuro do aparelho); escuro só se a pessoa escolher no menu
+  S.tema = t === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = S.tema;
 }
 function lerRota() { let r = (location.hash || '').replace('#', ''); r = ALIAS[r] || r; S.rota = ROTAS.includes(r) ? r : 'inicio'; }
 function menuNovo(ev) {
@@ -2719,13 +2720,12 @@ function menuNovo(ev) {
 }
 function menuUsuario(ev) {
   ev.stopPropagation();
-  const escuro = S.tema === 'dark' || (!S.tema && matchMedia('(prefers-color-scheme: dark)').matches);
+  const escuro = S.tema === 'dark';
   abrirMenu(ev.currentTarget, [
     me() ? { titulo: rotuloExec(me().id) } : null,
     S.demo ? { texto: 'Sair da demonstração', icone: 'sair', acao: sairDemo } : { texto: 'Ver com dados de exemplo', icone: 'play', acao: () => entrarDemo() },
     S.demo && me()?.isOwner ? (S.demo.papel === 'assistente' ? { texto: 'Exemplo: ver como gestor', icone: 'user', acao: () => entrarDemo('gestor') } : { texto: 'Exemplo: ver como assistente', icone: 'users', acao: () => entrarDemo('assistente') }) : null,
     { texto: escuro ? 'Tema claro' : 'Tema escuro', icone: escuro ? 'sol' : 'lua', acao: () => { aplicarTema(escuro ? 'light' : 'dark'); } },
-    S.tema ? { texto: 'Tema do sistema', icone: 'repete', acao: () => aplicarTema('') } : null,
     { texto: 'Buscar (Ctrl+K)', icone: 'busca', acao: abrirBusca },
     podeApelido() && !S.demo ? { texto: 'Renomear carteira', icone: 'lapis', acao: () => formApelido(null, { uid: exec() }) } : null,
     podeCarteiras() ? { texto: 'Carteiras gerenciadas', icone: 'users', acao: modalCarteiras } : null,

@@ -1,6 +1,6 @@
 /* AVM CRM v2 – folha de estilo única (sem script inline; carregada por caminho relativo) */
 :root{color-scheme:light dark;
-  --bg:light-dark(#f6f8f9,#0d1416);--surf:light-dark(#ffffff,#121c1f);--surf2:light-dark(#fbfcfc,#0f181b);
+  --bg:light-dark(#ffffff,#0d1416);--surf:light-dark(#ffffff,#121c1f);--surf2:light-dark(#fbfcfc,#0f181b);
   --ink:light-dark(#111827,#e6ecee);--mut:light-dark(#5b6670,#9aabb1);--mut2:light-dark(#8a949c,#6f8086);
   --line:light-dark(#e5e9ec,#23333a);--line2:light-dark(#eef1f3,#1a282d);
   --pri:light-dark(#0b3323,#8fc7ad);--pri-h:light-dark(#155239,#abd8c3);--pri-ink:light-dark(#ffffff,#06231a);--pri-soft:light-dark(#e7f0eb,#14302a);
@@ -14,7 +14,7 @@
   --et-prospeccao:light-dark(#64748b,#94a3b8);--et-primeiro_contato:light-dark(#0284c7,#5ab8ec);--et-aguardando_material:light-dark(#0d9488,#4fd1c5);
   --et-aguardando_calculo:light-dark(#7c3aed,#b197fc);--et-calculo_pronto:light-dark(#4f46e5,#a5a0ff);--et-apresentacao:light-dark(#c2780a,#f2b765);
   --et-negociacao:light-dark(#dd5a12,#ff9a5c);--et-ganho:light-dark(#15803d,#6fd69a);--et-perdido:light-dark(#b91c1c,#ff8f85)}
-:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+:root[data-theme=light]{color-scheme:only light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 [hidden]{display:none!important}
 html{scroll-padding-top:24px}
@@ -641,7 +641,7 @@ input.ro-campo{background:var(--line2);cursor:not-allowed}
 .logo .marca{display:inline-flex;align-items:center;min-height:44px}
 .logo .marca img{height:38px;width:auto}
 .logo-m{display:inline-flex;align-items:center;min-height:44px}
-.logo-m img{height:34px;width:auto}
+.logo-m img{height:38px;width:auto}
 body.auth-on main{padding:0;max-width:none;margin:0}
 .auth-logo .auth-crm{margin-left:12px;padding-left:12px;border-left:1px solid var(--line);font-size:13px;font-weight:600;letter-spacing:.28em;color:light-dark(#6B7280,#9FB3A8);line-height:24px}
 /* produtos (teses) da oportunidade e cadastro de produtos */
