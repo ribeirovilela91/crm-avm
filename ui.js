@@ -14,7 +14,7 @@ import {
 
 {
 // ───────────────────────── estado da tela ─────────────────────────
-const ROTAS = ['inicio', 'agenda', 'funil', 'empresas', 'parceiros', 'relatorios', 'tarefas', 'listas', 'usuarios'];
+const ROTAS = ['inicio', 'agenda', 'funil', 'empresas', 'parceiros', 'relatorios', 'tarefas', 'listas', 'produtos', 'usuarios'];
 const ALIAS = { hoje: 'inicio', visitas: 'agenda' }; // hashes da v1 continuam funcionando
 const hoje0 = D.hojeISO();
 const S = {
@@ -233,54 +233,153 @@ function campoParceiro(k, l, valor, extra = {}, categoria = 'parceiro') {
     } }), 'sm plain w'));
   return row;
 }
-// ───────── participantes da conta: parceiro, subparceiro, indicador (v3) ─────────
-const PAPEIS_UI = [
-  ['parceiroId', 'comissaoParceiroPct', 'parceiro', 'Parceiro', '% do parceiro'],
-  ['subparceiroId', 'comissaoSubparceiroPct', 'subparceiro', 'Subparceiro', '% do subparceiro'],
-  ['indicadorId', 'comissaoIndicadorPct', 'indicador', 'Indicador de negócio', '% do indicador']];
-function blocoParticipantes(v, { labelParceiro = 'Parceiro da conta', dicaParceiro = null } = {}) {
-  const linha = ([kId, kPct, cat, rot, rotPct], i) => el('div', { class: 'grid part', 'data-papel': cat },
-    campoParceiro(kId, i === 0 ? labelParceiro : rot, v[kId], i === 0 && dicaParceiro ? { dica: dicaParceiro } : {}, cat),
-    campo({ k: kPct, l: rotPct, t: 'pct', dica: i === 0 ? 'Vem do cadastro; pode ajustar.' : null }, pEdit(v[kId] ? (v[kPct] ?? 0) : 0)));
-  const temExtra = !!(v.subparceiroId || v.indicadorId);
-  const extras = el('div', { class: 'part-extra', hidden: !temExtra }, PAPEIS_UI.slice(1).map((pp, i) => linha(pp, i + 1)));
-  const bAdd = btn('+ adicionar subparceiro / indicador', () => { extras.hidden = false; bAdd.hidden = true; extras.querySelector('select')?.focus(); }, 'sm plain', { hidden: temExtra });
-  return el('div', { class: 'parts full' }, linha(PAPEIS_UI[0], 0), extras, bAdd,
-    el('div', { class: 'dica' }, 'Cada participante recebe a própria % sobre o honorário (e sobre o mensal); as comissões somam.'));
+// ───────── PRODUTOS da oportunidade (cada tese = um produto) e PARTICIPANTES (quantos quiser) ─────────
+const AMB = () => D.AMBITOS || ['Federal', 'Estadual', 'Municipal'];
+const rotReg = r => (typeof D.rotuloRegime === 'function' ? D.rotuloRegime(r) : r);
+const REG_PROD = () => D.REGIMES_PRODUTO || ['Lucro Real', 'Lucro Presumido', 'Lucro Arbitrado', 'Simples Nacional', 'Imune/Isenta'];
+// produtos: do banco (tabela teses); no modo demonstração, o espelho da semente (D.SEMENTE_PRODUTOS)
+function produtosUI() { return S.demo ? (D.SEMENTE_PRODUTOS || []) : (D.STORE.teses || []); }
+const produto = id => produtosUI().find(t => t._id === id) || null;
+// produtos da oportunidade (demonstração / dados antigos sem itens: a tese como 1 produto)
+function itensDe(o) {
+  if (o && Array.isArray(o.itens) && o.itens.length) return o.itens;
+  if (!o || !o.tese) return [];
+  const t = produtosUI().find(x => x.nome === o.tese);
+  return [{ teseId: t ? t._id : o.tese, creditoEstimado: o.creditoEstimado, honorarioPct: o.honorarioPct, honorarioManual: o.honorarioManual, honorarioEstimado: o.honorarioEstimado, valorMensal: o.valorMensal }];
 }
-// troca de participante: copia a % do cadastro; subparceiro com parceiro principal preenche o parceiro (se vazio)
-function aoMudarParticipante(root, ev) {
-  const k = ev.target.dataset?.k, kPct = PCT_DE[k];
-  if (!kPct) return false;
-  const p = parceiro(ev.target.value), i = root.querySelector(`[data-k=${kPct}]`);
-  if (i) { if (p) i.value = pEdit(p.comissaoPct ?? 0); else if (!ev.target.value) i.value = '0'; }
-  if (k === 'subparceiroId' && p) {
-    const pai = paiDe(p._id), sP = root.querySelector('[data-k=parceiroId]');
-    if (pai && sP && !sP.value && parceiro(pai)) {
-      if (![...sP.options].some(o => o.value === pai)) sP.append(el('option', { value: pai }, nomeParc(pai)));
-      sP.value = pai; sP.dispatchEvent(new Event('change', { bubbles: true }));
-      toast('Parceiro principal preenchido: ' + nomeParc(pai));
-    }
+const PAPEIS_P = [['parceiro', 'Parceiro'], ['subparceiro', 'Subparceiro'], ['indicador', 'Indicador de negócio']];
+const ROT_PAPEL_P = { parceiro: 'Parceiro', subparceiro: 'Subparceiro', indicador: 'Indicador' };
+function partsDe(o) {
+  if (o && Array.isArray(o.participantes) && o.participantes.length) return o.participantes;
+  return [['parceiroId', 'comissaoParceiroPct', 'parceiro'], ['subparceiroId', 'comissaoSubparceiroPct', 'subparceiro'], ['indicadorId', 'comissaoIndicadorPct', 'indicador']]
+    .filter(([k]) => o && o[k]).map(([k, kp, papel]) => ({ parceiroId: o[k], papel, comissaoPct: o[kp] }));
+}
+const nomesProdutos = o => { const its = itensDe(o); return its.length ? its.map(it => produto(it.teseId)?.nome || it.teseId).join(' + ') : (o?.tese || ''); };
+// mesma regra de regime no real e no demonstração (data.js produtosParaEmpresa)
+function disponiveis(emp, incluir = []) { return D.produtosParaEmpresa(emp, { incluir, lista: produtosUI() }); }
+const MSG_SEM_PROD = emp => D.msgSemProduto(emp);
+// Editor de produtos: caixinhas agrupadas por âmbito; cada produto marcado abre crédito, % honorário, honorário e mensal.
+// opções: emp (regime), semPct (assistente), travado (Ganho sem permissão), soValores (só os produtos atuais, sem marcar/desmarcar)
+function editorProdutos(itens0, { emp = null, semPct = false, travado = false, soValores = false, onChange = null } = {}) {
+  const atual = new Map((itens0 || []).map(it => [it.teseId, { ...it }]));
+  const manual = new Map((itens0 || []).map(it => [it.teseId, !!it.honorarioManual]));
+  const box = el('div', { class: 'produtos full', 'data-row': 'itens' });
+  const err = el('div', { class: 'err', 'data-err': 'itens', id: 'eitens' });
+  let empAtual = emp;
+  function linhaValores(t) {
+    const it = atual.get(t._id) || {};
+    const k = c => `itens.${t._id}.${c}`;
+    const inp = (c, l, tipo, v, ro = false) => campo({ k: k(c), l, t: tipo }, v);
+    const g = el('div', { class: 'grid prod-vals' },
+      inp('creditoEstimado', 'Crédito estimado (R$)', 'money', nEdit(it.creditoEstimado)),
+      inp('honorarioPct', '% honorário', 'pct', pEdit(it.honorarioPct ?? (D.HONORARIO_PCT_PADRAO ?? 30))),
+      inp('honorarioEstimado', 'Honorário (R$)', 'money', nEdit(it.honorarioEstimado)),
+      inp('valorMensal', 'Mensal (R$/mês)', 'money', nEdit(it.valorMensal)));
+    const ro = semPct || travado;
+    for (const c of ['honorarioPct', 'honorarioEstimado']) { const i = g.querySelector(`[data-k="${k(c)}"]`); if (i && ro) { i.readOnly = true; i.title = MSG_ALCADA.pct; i.classList.add('ro-campo'); } }
+    if (travado) for (const i of g.querySelectorAll('input')) i.readOnly = true;
+    g.addEventListener('input', ev => {
+      const c = String(ev.target.dataset?.k || '').split('.').pop();
+      if (c === 'honorarioEstimado' && ev.isTrusted) manual.set(t._id, true);
+      recalc(t._id, g); onChange?.();
+    });
+    recalc(t._id, g);
+    return g;
   }
-  return true;
+  function recalc(id, g) {
+    const v = c => nParse(g.querySelector(`[data-k="itens.${id}.${c}"]`)?.value);
+    const h = g.querySelector(`[data-k="itens.${id}.honorarioEstimado"]`);
+    if (h && !manual.get(id) && document.activeElement !== h) h.value = nEdit(D.round2(v('creditoEstimado') * v('honorarioPct') / 100));
+  }
+  function montar() {
+    const ids = new Set(atual.keys());
+    const ds = disponiveis(empAtual, [...ids]).filter(t => !soValores || ids.has(t._id));
+    const conhecido = typeof D.regimeConhecido === 'function' ? D.regimeConhecido(empAtual) : false;
+    const nenhum = !ds.some(t => t.habilitado) && !ids.size;
+    const avisos = [];
+    if (empAtual && !conhecido && !soValores) avisos.push(el('div', { class: 'dica' }, 'Regime da empresa desconhecido: todos os produtos ficam liberados; confira se o produto se aplica.'));
+    if (nenhum && empAtual) avisos.push(el('div', { class: 'aviso-neutro', role: 'status' }, ico('info'), el('span', null, MSG_SEM_PROD(empAtual))));
+    const grupos = AMB().map(a => {
+      const ts = ds.filter(t => (t.ambito || 'Federal') === a);
+      if (!ts.length) return null;
+      return el('div', { class: 'prod-grupo', 'data-ambito': a }, el('div', { class: 'subt' }, a),
+        ts.map(t => {
+          const marcado = ids.has(t._id);
+          const pode = !travado && !soValores && (marcado || t.habilitado);
+          const chk = el('input', { type: 'checkbox', 'data-prod': t._id, checked: marcado, disabled: !pode,
+            onchange: ev => { if (ev.target.checked) atual.set(t._id, { teseId: t._id }); else atual.delete(t._id); montar(); onChange?.(); } });
+          return el('div', { class: 'prod' + (marcado ? ' on' : '') + (t.habilitado || marcado ? '' : ' off') },
+            el('label', { class: 'chk' }, chk, el('span', null, t.nome), !t.habilitado && !marcado ? el('small', { class: 'motivo' }, ' – ' + t.motivo) : null),
+            marcado ? linhaValores(t) : null);
+        }));
+    });
+    box.replaceChildren(...avisos, ...grupos.filter(Boolean), err);
+    if (!ds.length && !avisos.length) box.prepend(el('div', { class: 'dica' }, 'Nenhum produto cadastrado. O gestor cadastra na tela Produtos.'));
+  }
+  function ler() {
+    const out = [];
+    for (const id of atual.keys()) {
+      const v = c => box.querySelector(`[data-k="itens.${id}.${c}"]`)?.value;
+      const b = atual.get(id);
+      out.push({ teseId: id, creditoEstimado: nParse(v('creditoEstimado')), honorarioPct: nParse(v('honorarioPct')),
+        honorarioManual: !!manual.get(id), honorarioEstimado: nParse(v('honorarioEstimado')), valorMensal: nParse(v('valorMensal')), observacao: b.observacao || '' });
+    }
+    return out;
+  }
+  montar();
+  return { el: box, ler, setEmpresa: e => { empAtual = e; montar(); }, semProduto: () => !disponiveis(empAtual, [...atual.keys()]).some(t => t.habilitado) && !atual.size };
 }
-function lerParticipantes(raw) {
-  const o = {};
-  for (const [kId, kPct] of PAPEIS_UI) { o[kId] = raw[kId] || null; o[kPct] = raw[kId] ? nParse(raw[kPct]) : 0; }
-  return o;
-}
-function visParticipantes(root, raw) {
-  for (const [kId, kPct] of PAPEIS_UI) { const r = root.querySelector(`[data-row="${kPct}"]`); if (r) r.style.visibility = raw[kId] ? '' : 'hidden'; }
+// Editor de participantes: papel + parceiro + % (do cadastro; assistente não altera)
+function editorParticipantes(lista0, { semPct = false, travado = false, onChange = null } = {}) {
+  const box = el('div', { class: 'parts full', 'data-row': 'participantes' });
+  const linhas = el('div');
+  const pctCad = pid => parceiro(pid)?.comissaoPct ?? (D.COMISSAO_PCT_PADRAO ?? 10);
+  function linha(p) {
+    const row = el('div', { class: 'grid part', 'data-papel': p.papel || 'parceiro' });
+    const fPapel = campo({ k: 'papel', l: 'Papel', t: 'select', vazio: null, op: PAPEIS_P }, p.papel || 'parceiro');
+    const fPct = campo({ k: 'comissaoPct', l: '% comissão', t: 'pct', dica: semPct ? 'Vem do cadastro (só o gestor muda).' : 'Vem do cadastro; pode ajustar.' }, pEdit(p.parceiroId ? (p.comissaoPct ?? pctCad(p.parceiroId)) : 0));
+    const iPct = $('input', fPct);
+    if (semPct || travado) { iPct.readOnly = true; iPct.classList.add('ro-campo'); iPct.title = MSG_ALCADA.pct; }
+    let fParc = null;
+    const montarParc = (papel, valor) => {
+      const novo = campoParceiro('parceiroId', ROT_PAPEL_P[papel] || 'Parceiro', valor, {}, papel);
+      if (fParc) fParc.replaceWith(novo); fParc = novo;
+      $('select', fParc).addEventListener('change', ev => { iPct.value = ev.target.value ? pEdit(pctCad(ev.target.value)) : '0'; onChange?.(); });
+      if (travado) $('select', fParc).disabled = true;
+    };
+    $('select', fPapel).addEventListener('change', ev => { row.dataset.papel = ev.target.value; montarParc(ev.target.value, ''); renum(); iPct.value = '0'; onChange?.(); });
+    if (travado) $('select', fPapel).disabled = true;
+    montarParc(p.papel || 'parceiro', p.parceiroId || '');
+    row.append(fPapel, fParc, fPct, travado ? null : btn('Remover', () => { row.remove(); renum(); onChange?.(); }, 'sm ghost', { 'aria-label': 'Remover participante' }));
+    // mantém o select de parceiro na 2ª posição
+    row.insertBefore(fParc, fPct);
+    iPct.addEventListener('input', () => onChange?.());
+    return row;
+  }
+  function renum() {
+    $$('.part', linhas).forEach((row, i) => {
+      for (const inp of $$('[data-k]', row)) { const base = String(inp.dataset.k).split('.').pop(); inp.dataset.k = `participantes.${i}.${base}`; inp.id = fid(inp.dataset.k); }
+      for (const er of $$('[data-err]', row)) { const base = String(er.dataset.err).split('.').pop(); er.dataset.err = `participantes.${i}.${base}`; }
+      for (const f of $$('.fld', row)) { const i2 = $('[data-k]', f), lb = $('label', f); if (i2 && lb) lb.htmlFor = i2.id; }
+    });
+  }
+  for (const p of lista0 || []) linhas.append(linha(p));
+  renum();
+  const bAdd = travado ? null : btn('+ adicionar participante', () => { linhas.append(linha({ papel: 'parceiro' })); renum(); onChange?.(); }, 'sm plain');
+  box.append(linhas, bAdd, el('div', { class: 'dica' }, 'Cada participante recebe a própria % sobre o honorário (e sobre o mensal); as comissões somam.'));
+  function ler() {
+    return $$('.part', linhas).map(row => ({ papel: $('[data-k$=".papel"]', row)?.value || 'parceiro', parceiroId: $('[data-k$=".parceiroId"]', row)?.value || '',
+      comissaoPct: nParse($('[data-k$=".comissaoPct"]', row)?.value) })).filter(p => p.parceiroId);
+  }
+  return { el: box, ler };
 }
 function linhasComissao(d, est) {
-  const out = [];
-  const nomes = { parceiroId: 'Parceiro', subparceiroId: 'Subparceiro', indicadorId: 'Indicador' };
-  const campoEst = { parceiroId: 'comissaoParceiroEstimada', subparceiroId: 'comissaoSubparceiroEstimada', indicadorId: 'comissaoIndicadorEstimada' };
-  let n = 0;
-  for (const [kId] of PAPEIS_UI) if (d[kId]) { n++; out.push([`${nomes[kId]} · ${nomeParc(d[kId]) || 'novo'}`, brl(est[campoEst[kId]])]); }
-  if (!n) out.push(['Comissões', 'Sem participantes']);
-  out.push(['Comissão total', brl(est.comissaoTotalEstimada ?? est.comissaoParceiroEstimada)]);
-  if (Number(d.valorMensal) > 0) out.push(['Comissão total mensal', brl(est.comissaoTotalMensal ?? est.comissaoParceiroMensal)]);
+  const ps = d.participantes || [];
+  const hon = Number(est.honorarioEstimado) || 0, men = Number(d.valorMensal ?? est.valorMensal) || 0;
+  const out = ps.map(p => [`${ROT_PAPEL_P[p.papel] || 'Parceiro'} · ${nomeParc(p.parceiroId) || 'novo'}`, brl(D.round2(hon * (Number(p.comissaoPct) || 0) / 100))]);
+  if (!out.length) out.push(['Comissões', 'Sem participantes']);
+  out.push(['Comissão total', brl(est.comissaoTotalEstimada)]);
+  if (men > 0) out.push(['Comissão total mensal', brl(est.comissaoTotalMensal)]);
   return out;
 }
 function formEmpresa(id = null, ctx = null, { aoSalvar = null } = {}) {
@@ -434,49 +533,40 @@ function formEmpresa(id = null, ctx = null, { aoSalvar = null } = {}) {
 function linhasCalc(pares) { // [rótulo, valor, destaque?]
   return pares.filter(Boolean).map(([l, v, dest]) => el('div', { class: dest ? 'dest' : '' }, el('span', null, l), el('b', null, v)));
 }
-// assistente: % de honorário/comissão e honorário manual só leitura (a % do participante vem do cadastro)
-function travarPct(root) {
-  for (const k of ['honorarioPct', 'honorarioEstimado', ...PAPEIS_UI.map(x => x[1])]) {
-    const i = root.querySelector(`[data-k=${k}]`);
-    if (i) { i.readOnly = true; i.title = MSG_ALCADA.pct; i.classList.add('ro-campo'); }
-  }
-}
 function formOportunidade(id = null, ctx = null) {
   novoForm();
   const o = id ? oport(id) : null;
   if (id && !o) return aviso('Oportunidade', TRAD.nao_encontrado);
-  const v = o || { etapa: ctx?.etapa || 'prospeccao', honorarioPct: D.HONORARIO_PCT_PADRAO ?? 30, empresaId: ctx?.empresaId || '', parceiroId: ctx?.parceiroId || null,
-    subparceiroId: ctx?.subparceiroId || null, indicadorId: ctx?.indicadorId || null };
-  if (!o) { if (v.subparceiroId) { v.comissaoSubparceiroPct = parceiro(v.subparceiroId)?.comissaoPct ?? 0; if (!v.parceiroId && paiDe(v.subparceiroId)) v.parceiroId = paiDe(v.subparceiroId); } if (v.indicadorId) v.comissaoIndicadorPct = parceiro(v.indicadorId)?.comissaoPct ?? 0; }
-  if (!o && v.empresaId && !v.parceiroId) v.parceiroId = empresa(v.empresaId)?.parceiroOrigemId || null;
-  if (!o && v.parceiroId) v.comissaoParceiroPct = parceiro(v.parceiroId)?.comissaoPct ?? (D.COMISSAO_PCT_PADRAO ?? 10);
-  let manual = !!v.honorarioManual, probManual = false;
+  const v = o || { etapa: ctx?.etapa || 'prospeccao', empresaId: ctx?.empresaId || '' };
+  let itens0 = o ? itensDe(o) : [];
+  let parts0 = o ? partsDe(o) : [];
+  if (!o) {
+    const pe = (ctx?.parceiroId && { parceiroId: ctx.parceiroId, papel: 'parceiro' }) || (ctx?.subparceiroId && { parceiroId: ctx.subparceiroId, papel: 'subparceiro' })
+      || (ctx?.indicadorId && { parceiroId: ctx.indicadorId, papel: 'indicador' }) || (v.empresaId && empresa(v.empresaId)?.parceiroOrigemId && { parceiroId: empresa(v.empresaId).parceiroOrigemId, papel: 'parceiro' });
+    if (pe && parceiro(pe.parceiroId)) parts0 = [{ ...pe, comissaoPct: parceiro(pe.parceiroId).comissaoPct }];
+    if (pe && pe.papel === 'subparceiro' && paiDe(pe.parceiroId)) parts0.unshift({ parceiroId: paiDe(pe.parceiroId), papel: 'parceiro', comissaoPct: parceiro(paiDe(pe.parceiroId))?.comissaoPct });
+  }
+  let probManual = false;
   const et0 = etapa(v.etapa);
   const travado = o && o.etapa === 'ganho' && !podeReabrir();
-  const semPct = !podePct();   // assistente: % e honorário manual são do gestor
+  const semPct = !podePct();
   const opEtapas = travado ? [['ganho', etapa('ganho').nome]] : D.ETAPAS.filter(x => podeGanho() || x.id !== 'ganho' || o?.etapa === 'ganho').map(x => [x.id, x.nome]);
-  const fHon = campo({ k: 'honorarioEstimado', l: 'Honorário estimado (R$)', t: 'money', dica: semPct ? 'Calculado: crédito × % honorário (valor manual só o gestor).' : 'Calculado: crédito × % honorário. Pode digitar outro valor.' }, nEdit(v.honorarioEstimado));
-  const bRecalc = btn('Recalcular', () => { manual = false; atualizar(); }, 'sm', { hidden: !manual });
-  fHon.append(bRecalc);
   const calc = el('div', { class: 'calc', 'aria-live': 'polite' });
+  const edProd = editorProdutos(itens0, { emp: empresa(v.empresaId), semPct, travado, onChange: () => atualizar() });
+  const edPart = editorParticipantes(parts0, { semPct, travado, onChange: () => atualizar() });
   const form = el('div', null,
     secao('Negócio', 'etapa', el('div', { class: 'grid' },
-      campoEmpresa(v.empresaId, { onChange: idE => { const pe = empresa(idE)?.parceiroOrigemId; const sP = $('[data-k=parceiroId]', form); if (!id && pe && !sP.value && parceiro(pe)) { sP.value = pe; sP.dispatchEvent(new Event('change', { bubbles: true })); } } }),
-      campo({ k: 'tese', l: 'Tese', t: 'select', req: true, op: D.TESES }, v.tese),
-      campo({ k: 'titulo', l: 'Título', max: 120, ph: 'Opcional – gerado pela tese + empresa' }, v.titulo),
-      campo({ k: 'etapa', l: 'Etapa', t: 'select', req: true, vazio: null,
-        // I-6: contrato Ganho só sai de Ganho pelo gestor
-        op: opEtapas,
+      campoEmpresa(v.empresaId, { onChange: idE => { edProd.setEmpresa(empresa(idE)); const pe = empresa(idE)?.parceiroOrigemId; if (!id && pe && parceiro(pe) && !edPart.ler().length) { /* sugere o parceiro de origem */ } atualizar(); } }),
+      campo({ k: 'titulo', l: 'Título', max: 120, ph: 'Opcional – gerado pelo produto + empresa' }, v.titulo),
+      campo({ k: 'etapa', l: 'Etapa', t: 'select', req: true, vazio: null, op: opEtapas,
         dica: travado ? 'Contrato fechado: só o gestor pode reabrir.' : (!podeGanho() ? 'Ganho (contrato fechado) só o gestor marca.' : null) }, v.etapa),
+      campo({ k: 'probabilidade', l: 'Probabilidade (%)', t: 'pct', dica: 'Padrão da etapa; pode ajustar.' }, pEdit(v.probabilidade ?? et0.prob)),
       !o ? campo({ k: 'motivoEtapaInicial', l: 'Motivo para criar nesta etapa', max: 300, full: true, req: assistente(),
-        ph: 'Ex.: o cliente já enviou o material por e-mail', dica: assistente() ? `Obrigatório quando a oportunidade já nasce depois de Prospecção (mínimo ${MIN_MOTIVO()} letras).` : 'Opcional: por que a oportunidade já começa nesta etapa.' }, '') : null,
-      campo({ k: 'probabilidade', l: 'Probabilidade (%)', t: 'pct', dica: 'Padrão da etapa; pode ajustar.' }, pEdit(v.probabilidade ?? et0.prob)))),
-    secao('Valores estimados', 'moeda', el('div', { class: 'grid' },
-      campo({ k: 'creditoEstimado', l: 'Crédito estimado (R$)', t: 'money' }, nEdit(v.creditoEstimado)),
-      campo({ k: 'honorarioPct', l: '% honorário', t: 'pct', dica: semPct ? MSG_ALCADA.pct : null }, pEdit(v.honorarioPct)),
-      fHon,
-      campo({ k: 'valorMensal', l: 'Valor mensal (R$/mês)', t: 'money', dica: 'Fee mensal, quando houver.' }, nEdit(v.valorMensal)))),
-    secao('Participantes e comissões', 'aperto', blocoParticipantes(v)),
+        ph: 'Ex.: o cliente já enviou o material por e-mail', dica: assistente() ? `Obrigatório quando a oportunidade já nasce depois de Prospecção (mínimo ${MIN_MOTIVO()} letras).` : 'Opcional: por que a oportunidade já começa nesta etapa.' }, '') : null)),
+    secao('Produtos', 'moeda', el('div', { class: 'grid' }, edProd.el,
+      el('div', { class: 'dica full' }, travado ? 'Contrato fechado: para vender outro produto, crie uma nova oportunidade para esta empresa.'
+        : 'Marque um ou mais produtos (cada um com o seu crédito, % e mensal). Enquanto a oportunidade não está fechada, dá para incluir ou tirar produtos.'))),
+    secao('Participantes e comissões', 'aperto', el('div', { class: 'grid' }, edPart.el)),
     secao('Prazos e proposta', 'cal', el('div', { class: 'grid' },
       campo({ k: 'previsaoFechamento', l: 'Previsão de fechamento', t: 'date', dica: 'Obrigatória a partir de "Apresentação da solução".' }, v.previsaoFechamento),
       campo({ k: 'propostaValor', l: 'Valor da proposta (R$)', t: 'money' }, nEdit(v.propostaValor)),
@@ -497,10 +587,8 @@ function formOportunidade(id = null, ctx = null) {
     return {
       raw,
       dados: {
-        empresaId: raw.empresaId, tese: raw.tese, titulo: raw.titulo.trim(), etapa: raw.etapa, parceiroId: raw.parceiroId || null,
-        creditoEstimado: nParse(raw.creditoEstimado), honorarioPct: nParse(raw.honorarioPct),
-        honorarioManual: manual, honorarioEstimado: nParse(raw.honorarioEstimado),
-        valorMensal: nParse(raw.valorMensal), ...lerParticipantes(raw),
+        empresaId: raw.empresaId, titulo: raw.titulo.trim(), etapa: raw.etapa,
+        itens: edProd.ler(), participantes: edPart.ler(),
         probabilidade: nParse(raw.probabilidade), previsaoFechamento: raw.previsaoFechamento,
         propostaLink: raw.propostaLink.trim(), propostaValor: nParse(raw.propostaValor),
         dataFechamento: raw.etapa === 'ganho' ? raw.dataFechamento : '',
@@ -519,28 +607,20 @@ function formOportunidade(id = null, ctx = null) {
     vis('dataPerda', raw.etapa === 'perdido'); vis('motivoPerda', raw.etapa === 'perdido');
     vis('motivoPerdaTexto', raw.etapa === 'perdido' && raw.motivoPerda === 'Outro');
     vis('motivoEtapaInicial', !o && raw.etapa !== 'prospeccao');
-    visParticipantes(form, raw);
-    const est = D.calcularEstimativas({ ...dados, honorarioManual: manual });
-    if (!manual && document.activeElement !== g('honorarioEstimado')) g('honorarioEstimado').value = nEdit(est.honorarioEstimado);
-    bRecalc.hidden = !manual;
+    const est = D.calcularEstimativas(dados);
     calc.replaceChildren(...linhasCalc([
+      ['Produtos', String(dados.itens.length)],
+      ['Crédito estimado', brl(est.creditoEstimado ?? 0)],
       ['Honorário estimado', brl(est.honorarioEstimado), true],
-      ['Valor mensal', brl(dados.valorMensal)],
-      ...linhasComissao(dados, est),
+      ['Valor mensal', brl(est.valorMensal ?? 0)],
+      ...linhasComissao({ ...dados, valorMensal: est.valorMensal }, est),
       ['Valor ponderado', brl(est.valorPonderado)],
       ['Mensal ponderado', brl(est.valorMensalPonderado)]]));
-    notaRes.textContent = `${etapa(raw.etapa).nome} · probabilidade ${pct(raw.etapa === 'ganho' ? 100 : raw.etapa === 'perdido' ? 0 : dados.probabilidade)}` + (raw.parceiroId || raw.subparceiroId || raw.indicadorId ? '' : ' · sem participantes');
+    notaRes.textContent = `${etapa(raw.etapa).nome} · probabilidade ${pct(raw.etapa === 'ganho' ? 100 : raw.etapa === 'perdido' ? 0 : dados.probabilidade)}` + (dados.participantes.length ? '' : ' · sem participantes');
   }
-  form.addEventListener('input', ev => {
-    const k = ev.target.dataset?.k;
-    if (k === 'honorarioEstimado' && ev.isTrusted) manual = true;
-    if (k === 'probabilidade' && ev.isTrusted) probManual = true;
-    atualizar();
-  });
+  form.addEventListener('input', ev => { if (ev.target.dataset?.k === 'probabilidade' && ev.isTrusted) probManual = true; atualizar(); });
   form.addEventListener('change', ev => {
-    const k = ev.target.dataset?.k;
-    aoMudarParticipante(form, ev);
-    if (k === 'etapa') {
+    if (ev.target.dataset?.k === 'etapa') {
       const et = etapa(ev.target.value);
       if (ev.target.value === 'ganho') g('probabilidade').value = '100';
       else if (ev.target.value === 'perdido') g('probabilidade').value = '0';
@@ -549,27 +629,26 @@ function formOportunidade(id = null, ctx = null) {
     }
     atualizar();
   });
-  if (semPct) travarPct(form);
   atualizar();
   const m = modalForm({ titulo: o ? 'Editar oportunidade' : 'Nova oportunidade', kind: 'oportunidade', id, ctx, corpo, tamanho: 'lg',
     onSalvar: async fm => {
       const { dados } = valores();
       if (dados.etapa === 'ganho' && !podeGanho() && o?.etapa !== 'ganho') { setErros(fm, { etapa: MSG_ALCADA.ganho }, MSG_ALCADA.ganho); return false; }
+      if (!dados.itens.length) { const msg = edProd.semProduto() ? MSG_SEM_PROD(empresa(dados.empresaId)) : 'Escolha pelo menos 1 produto.'; setErros(fm, { itens: msg }, msg); return false; }
       if (!o && assistente() && dados.etapa !== 'prospeccao' && (dados.motivoEtapaInicial || '').length < MIN_MOTIVO()) {
         const msg = `Informe o motivo para criar já em "${etapa(dados.etapa).nome}" (mínimo ${MIN_MOTIVO()} letras).`;
         setErros(fm, { motivoEtapaInicial: msg }, msg); return false;
       }
       if (dados.etapa === 'ganho') dados.probabilidade = 100; if (dados.etapa === 'perdido') dados.probabilidade = 0;
-      const est = D.calcularEstimativas(dados);
-      const val = D.validarOportunidade({ ...(o || {}), ...dados, ...est });
+      const val = D.validarOportunidade({ ...(o || {}), ...dados });
       if (!val.ok) { setErros(fm, val.erros, 'Confira os campos destacados.'); return false; }
-      if (dados.etapa === 'ganho' && !dados.parceiroId && !dados.subparceiroId && !dados.indicadorId && !(o && o.etapa === 'ganho' && !o.parceiroId)) {
+      if (dados.etapa === 'ganho' && !dados.participantes.length && !(o && o.etapa === 'ganho')) {
         if (!await confirmar('Fechar sem parceiro?', 'Este contrato será fechado SEM parceiro: nenhuma comissão será atribuída. Confirma?', { ok: 'Fechar sem parceiro', cancelar: 'Escolher parceiro' })) return false;
       }
       return await D.salvarOportunidade(dados, id);
     } });
-  m.extraSnap = () => ({ manual, probManual });
-  m.extraRestore = x => { manual = !!x?.manual; probManual = !!x?.probManual; atualizar(); };
+  m.extraSnap = () => ({ probManual });
+  m.extraRestore = x => { probManual = !!x?.probManual; atualizar(); };
   return m;
 }
 
@@ -599,75 +678,57 @@ function formEtapa(opId, ctx) {
   const o = oport(opId);
   if (!o) return aviso('Oportunidade', TRAD.nao_encontrado);
   const alvo = ctx.alvo, et = etapa(alvo);
-  const ks = camposParaEtapa(o, alvo);
+  const VALORES = ['creditoEstimado', 'honorarioPct', 'valorMensal', 'honorarioEstimado'];
+  const ks = camposParaEtapa(o, alvo).filter(k => !VALORES.includes(k));
+  const usaProdutos = camposParaEtapa(o, alvo).some(k => VALORES.includes(k));
   const specs = {
     motivoPerda: [{ k: 'motivoPerda', l: 'Motivo da perda', t: 'select', req: true, op: D.MOTIVOS_PERDA, full: true }, o.motivoPerda],
     motivoPerdaTexto: [{ k: 'motivoPerdaTexto', l: 'Descreva o motivo', max: 300, full: true }, o.motivoPerdaTexto],
     dataPerda: [{ k: 'dataPerda', l: 'Data da perda', t: 'date', req: true }, o.dataPerda || D.hojeISO()],
     dataFechamento: [{ k: 'dataFechamento', l: 'Data de fechamento', t: 'date', req: true, full: true }, o.dataFechamento || D.hojeISO()],
-    honorarioEstimado: [{ k: 'honorarioEstimado', l: 'Honorário fechado (R$)', t: 'money', dica: 'Informe o honorário ou o valor mensal.' }, nEdit(o.honorarioEstimado)],
-    valorMensal: [{ k: 'valorMensal', l: 'Valor mensal (R$/mês)', t: 'money' }, nEdit(o.valorMensal)],
-    creditoEstimado: [{ k: 'creditoEstimado', l: 'Crédito estimado (R$)', t: 'money', dica: 'Informe crédito e % honorário, ou o valor mensal.' }, nEdit(o.creditoEstimado)],
-    honorarioPct: [{ k: 'honorarioPct', l: '% honorário', t: 'pct' }, pEdit(o.honorarioPct)],
     previsaoFechamento: [{ k: 'previsaoFechamento', l: 'Previsão de fechamento', t: 'date', req: true }, o.previsaoFechamento],
-    comissaoParceiroPct: [{ k: 'comissaoParceiroPct', l: '% comissão do parceiro', t: 'pct', dica: 'Sobre o honorário e sobre o mensal.' }, pEdit(o.parceiroId ? (o.comissaoParceiroPct ?? 0) : 0)],
   };
-  const NUM = ['honorarioEstimado', 'valorMensal', 'creditoEstimado', 'honorarioPct', 'comissaoParceiroPct'];
-  const grid = el('div', { class: 'grid' }, ks.map(k => campo(...specs[k])),
-    alvo === 'ganho' ? blocoParticipantes(o, { dicaParceiro: 'Quem trouxe / recebe comissão nesta conta.' }) : null);
-  // I-2: prévia ao vivo do fechamento (honorário, comissão, mensal)
   const calc = el('div', { class: 'calc', 'aria-live': 'polite' });
-  const honOrig = Number(o.honorarioEstimado || 0);
-  function candGanho() {
-    const raw = lerRaw(grid), hon = nParse(raw.honorarioEstimado);
-    const manualG = !!o.honorarioManual || hon !== honOrig;
-    return { ...o, etapa: 'ganho', probabilidade: 100, ...lerParticipantes(raw),
-      honorarioEstimado: hon, honorarioManual: manualG, valorMensal: nParse(raw.valorMensal), dataFechamento: raw.dataFechamento };
+  const edProd = usaProdutos ? editorProdutos(itensDe(o), { emp: empresa(o.empresaId), semPct: !podePct(), soValores: true, onChange: () => prev() }) : null;
+  const edPart = alvo === 'ganho' ? editorParticipantes(partsDe(o), { semPct: !podePct(), onChange: () => prev() }) : null;
+  const grid = el('div', { class: 'grid' }, ks.map(k => campo(...specs[k])),
+    edProd ? el('div', { class: 'full' }, el('div', { class: 'subt' }, alvo === 'ganho' ? 'Valores fechados por produto' : 'Valores por produto'), edProd.el) : null,
+    edPart ? el('div', { class: 'full' }, el('div', { class: 'subt' }, 'Participantes (quem recebe comissão)'), edPart.el) : null);
+  function cand() {
+    const raw = lerRaw(grid), ex = {};
+    for (const k of ks) ex[k] = (raw[k] || '').trim();
+    if (alvo === 'perdido' && ex.motivoPerda !== 'Outro') ex.motivoPerdaTexto = '';
+    if (edProd) ex.itens = edProd.ler();
+    if (edPart) ex.participantes = edPart.ler();
+    return ex;
   }
-  function prevGanho() {
+  function prev() {
     if (alvo !== 'ganho') return;
-    const c = candGanho(), est = D.calcularEstimativas(c);
-    calc.replaceChildren(...linhasCalc([
-      ['Honorário fechado', brl(est.honorarioEstimado), true],
-      ['Valor mensal', brl(c.valorMensal)],
-      ...linhasComissao(c, est)]));
-    visParticipantes(grid, lerRaw(grid));
+    const ex = cand(), c = { ...o, ...ex, etapa: 'ganho', probabilidade: 100, participantes: ex.participantes ?? partsDe(o) }, est = D.calcularEstimativas(c);
+    calc.replaceChildren(...linhasCalc([['Honorário fechado', brl(est.honorarioEstimado), true], ['Valor mensal', brl(est.valorMensal ?? o.valorMensal)], ...linhasComissao({ ...c, valorMensal: est.valorMensal }, est)]));
   }
   let corpoInt = grid;
   if (alvo === 'ganho') {
     corpoInt = el('div', { class: 'fwrap' }, grid, el('aside', { class: 'resumo' }, el('h3', null, ico('trofeu'), 'Resumo do fechamento'), calc,
       el('div', { class: 'nota' }, 'É isso que entra no relatório do mês: contrato, honorário, valor mensal e a comissão de cada participante.')));
-    grid.addEventListener('change', ev => {
-      aoMudarParticipante(grid, ev);
-      prevGanho();
-    });
-    grid.addEventListener('input', prevGanho);
-    prevGanho();
+    grid.addEventListener('input', prev); grid.addEventListener('change', prev); prev();
   }
   const atual = () => { const r = $('[data-row=motivoPerdaTexto]', grid); if (r) r.hidden = $('[data-k=motivoPerda]', grid)?.value !== 'Outro'; };
   grid.addEventListener('change', atual); atual();
-  const intro = el('p', null, el('strong', null, nomeEmp(o.empresaId)), ' · ', o.tese || o.titulo || '', ' — de ', etapa(o.etapa).nome, ' para ', el('strong', null, et.nome), '.');
+  const intro = el('p', null, el('strong', null, nomeEmp(o.empresaId)), ' · ', nomesProdutos(o) || o.titulo || '', ' — de ', etapa(o.etapa).nome, ' para ', el('strong', null, et.nome), '.');
   const titulo = alvo === 'ganho' ? 'Fechar contrato (ganho)' : alvo === 'perdido' ? 'Marcar como perdido' : 'Mover para ' + et.nome;
-  const m = modalForm({ titulo, kind: 'etapa', id: opId, ctx: { alvo }, corpo: el('div', null, intro, corpoInt), tamanho: alvo === 'ganho' ? 'md' : 'sm',
+  const m = modalForm({ titulo, kind: 'etapa', id: opId, ctx: { alvo }, corpo: el('div', null, intro, corpoInt), tamanho: alvo === 'ganho' || usaProdutos ? 'md' : 'sm',
     rotulo: alvo === 'ganho' ? 'Confirmar fechamento' : alvo === 'perdido' ? 'Marcar como perdido' : 'Mover',
     onSalvar: async fm => {
-      const raw = lerRaw(grid), ex = {};
-      for (const k of ks) ex[k] = NUM.includes(k) ? nParse(raw[k]) : (raw[k] || '').trim();
-      if (alvo === 'perdido' && ex.motivoPerda !== 'Outro') ex.motivoPerdaTexto = '';
-      if (alvo === 'ganho') {
-        if (ex.honorarioEstimado !== honOrig) ex.honorarioManual = true; else delete ex.honorarioEstimado;
-        Object.assign(ex, lerParticipantes(raw));
-      }
-      const cand = { ...o, ...ex, etapa: alvo, probabilidade: alvo === 'ganho' ? 100 : alvo === 'perdido' ? 0 : et.prob };
-      const est = D.calcularEstimativas(cand);
-      const val = D.validarOportunidade({ ...cand, ...(alvo === 'ganho' && ex.honorarioManual ? {} : est) });
+      const ex = cand();
+      const c = { ...o, ...ex, etapa: alvo, probabilidade: alvo === 'ganho' ? 100 : alvo === 'perdido' ? 0 : et.prob };
+      const val = D.validarOportunidade(c);
       if (!val.ok) { setErros(fm, val.erros, 'Preencha os campos exigidos para esta etapa.'); return false; }
-      if (alvo === 'ganho' && !ex.parceiroId && !ex.subparceiroId && !ex.indicadorId) {
+      if (alvo === 'ganho' && !(ex.participantes || []).length) {
         if (!await confirmar('Fechar sem parceiro?', 'Esta conta será fechada SEM parceiro, subparceiro ou indicador: nenhuma comissão será atribuída. Confirma?', { ok: 'Fechar sem parceiro', cancelar: 'Escolher parceiro' })) return false;
       }
       return await D.mudarEtapa(opId, alvo, ex) ?? true;
     } });
-  if (!podePct()) travarPct(grid);
   if (ctx.erros) setTimeout(() => setErros(m.formEl, ctx.erros, 'Preencha os campos exigidos para esta etapa.'), 0);
   return m;
 }
@@ -926,7 +987,7 @@ function formTrocarSenha() {
   modalForm({ titulo: 'Trocar senha', kind: 'senha', corpo: el('div', { class: 'grid' }, p('senha', 'Nova senha (mínimo 8 caracteres)'), p('senha2', 'Repita a nova senha')),
     permitir: () => !!me(), onSalvar: async form => { const r = lerRaw(form); if (r.senha !== r.senha2) { setErros(form, { senha2: 'As senhas não conferem.' }, 'Confira os campos destacados.'); return false; } await D.redefinirSenha(r.senha); return true; } });
 }
-const FORMS = { carteira: formCarteira, empresa: formEmpresa, oportunidade: formOportunidade, visita: formVisita, parceiro: formParceiro,
+const FORMS = { produto: formProduto, carteira: formCarteira, empresa: formEmpresa, oportunidade: formOportunidade, visita: formVisita, parceiro: formParceiro,
   concluir: formConcluir, cancelar: formCancelar, reagendar: formReagendar, etapa: formEtapa, apelido: formApelido, transferir: formTransferir };
 
 // ───────────────────────── exclusões ─────────────────────────
@@ -1201,7 +1262,7 @@ function itemOport(o) {
   const et = etapa(o.etapa);
   return el('div', { class: 'item' },
     el('button', { type: 'button', class: 'main', onclick: () => abrirPainel('oportunidade', o._id) },
-      el('strong', null, o.titulo || o.tese), el('span', { class: 'sub' }, [et.nome, brl(o.honorarioEstimado), o.valorMensal ? brl(o.valorMensal) + '/mês' : '', participantes(o).map(x => x.papel + ': ' + x.nome).join(', ')].filter(Boolean).join(' · '))),
+      el('strong', null, o.titulo || nomesProdutos(o)), el('span', { class: 'sub' }, [nomesProdutos(o), et.nome, brl(o.honorarioEstimado), o.valorMensal ? brl(o.valorMensal) + '/mês' : '', participantes(o).map(x => x.papel + ': ' + x.nome).join(', ')].filter(Boolean).join(' · '))),
     el('span', { class: 'tag', style: { color: corEtapa(o.etapa), background: 'var(--line2)' } }, el('span', { class: 'dot' }), et.nome));
 }
 function detOport(o, c) {
@@ -1212,7 +1273,7 @@ function detOport(o, c) {
   const ordem = et.ordem || 0;
   const passos = D.ETAPAS.filter(x => x.id !== 'perdido' && x.id !== 'ganho');
   const head = el('div', { class: 'fhead', style: { '--etc': corEtapa(o.etapa) } },
-    el('h2', null, o.titulo || o.tese),
+    el('h2', null, o.titulo || nomesProdutos(o)),
     el('div', { class: 'rs' }, lk(nomeEmp(o.empresaId), () => abrirPainel('empresa', o.empresaId)), gestor() ? ' · ' + nomeExec(o._carteira) : ''),
     el('div', { class: 'chips', style: { margin: '10px 0' } }, el('span', { class: 'tag', style: { color: corEtapa(o.etapa) } }, el('span', { class: 'dot' }), et.nome), alertasOp(o), seloAssistente(o)),
     o.etapa !== 'perdido' ? el('div', { class: 'stepper', 'aria-hidden': 'true' }, [...passos, etapa('ganho')].map(x => el('i', { class: (x.ordem <= ordem) ? 'on' : '' }))) : null,
@@ -1222,20 +1283,23 @@ function detOport(o, c) {
       btn('Agendar visita', () => formVisita(null, { empresaId: o.empresaId, oportunidadeId: o._id }), 'w', { icone: 'cal' }),
       verDelegar() ? btn('Delegar tarefa', () => formTarefa(null, { carteira: o._carteira, empresaId: o.empresaId, oportunidadeId: o._id }), '', { icone: 'check' }) : null,
       o.propostaLink ? linkExt(o.propostaLink, 'Abrir proposta', 'btn ghost') : null,
+      o.etapa === 'ganho' && !S.demo && podeEscrever() ? btn('Nova oportunidade para esta empresa', () => formOportunidade(null, { empresaId: o.empresaId }), 'w', { icone: 'mais', title: 'Contrato fechado: outro produto vira uma nova oportunidade' }) : null,
       podeExclOp(o) ? btn('Excluir', () => excluir('oportunidade', o._id), 'ghost perigo w', { icone: 'lixo' }) : null),
     travado ? el('p', { style: { margin: '0 0 16px' } }, tag('Contrato fechado: só o gestor altera a etapa ou exclui', 'warn')) : null);
   const minis = el('div', { class: 'minis' },
     el('div', null, 'Crédito estimado', el('b', null, brl(o.creditoEstimado))),
-    el('div', null, 'Honorário (' + pct(o.honorarioPct) + ')', el('b', null, brl(o.honorarioEstimado))),
+    el('div', null, itensDe(o).length > 1 ? 'Honorário' : 'Honorário (' + pct(o.honorarioPct) + ')', el('b', null, brl(o.honorarioEstimado))),
     el('div', null, 'Valor mensal', el('b', null, brl(o.valorMensal))),
     el('div', null, 'Probabilidade', el('b', null, pct(o.probabilidade))),
     el('div', null, 'Ponderado', el('b', null, brl(o.valorPonderado))),
     participantes(o).length ? el('div', null, 'Comissões (total)', el('b', null, brl(o.comissaoTotalEstimada ?? o.comissaoParceiroEstimada))) : null,
     participantes(o).length && o.valorMensal ? el('div', null, 'Comissões mensais', el('b', null, brl(o.comissaoTotalMensal ?? o.comissaoParceiroMensal))) : null);
   const info = dl([
-    ['Etapa', et.nome + (o.etapaEm ? ' desde ' + D.fmtData(D.isoParaDia(o.etapaEm)) : '')], ['Tese', o.tese],
-    ['Participantes', participantes(o).length ? el('div', { class: 'stack', style: { gap: '4px' } }, [['parceiroId', 'comissaoParceiroPct', 'comissaoParceiroEstimada', 'Parceiro'], ['subparceiroId', 'comissaoSubparceiroPct', 'comissaoSubparceiroEstimada', 'Subparceiro'], ['indicadorId', 'comissaoIndicadorPct', 'comissaoIndicadorEstimada', 'Indicador']]
-      .filter(([k]) => o[k]).map(([k, kp, ke, r]) => el('div', null, el('span', { style: { color: 'var(--mut)' } }, r + ': '), lk(nomeParc(o[k]) || '(removido)', () => abrirPainel('parceiro', o[k])), ` · ${pct(o[kp])} · ${brl(o[ke])}`))) : 'Sem parceiro'],
+    ['Etapa', et.nome + (o.etapaEm ? ' desde ' + D.fmtData(D.isoParaDia(o.etapaEm)) : '')],
+    ['Produtos', itensDe(o).length ? el('div', { class: 'stack', style: { gap: '4px' } }, itensDe(o).map(it => el('div', null, el('b', null, produto(it.teseId)?.nome || it.teseId),
+      ` · crédito ${brl(it.creditoEstimado)} · ${pct(it.honorarioPct)} · honorário ${brl(it.honorarioManual ? it.honorarioEstimado : D.round2((Number(it.creditoEstimado) || 0) * (Number(it.honorarioPct) || 0) / 100))}` + (Number(it.valorMensal) ? ` · ${brl(it.valorMensal)}/mês` : '')))) : (o.tese || '')],
+    ['Participantes', partsDe(o).length ? el('div', { class: 'stack', style: { gap: '4px' } }, partsDe(o).map(p => el('div', null, el('span', { style: { color: 'var(--mut)' } }, (ROT_PAPEL_P[p.papel] || 'Parceiro') + ': '),
+      lk(nomeParc(p.parceiroId) || '(removido)', () => abrirPainel('parceiro', p.parceiroId)), ` · ${pct(p.comissaoPct)} · ${brl(p.comissaoEstimada ?? D.round2((Number(o.honorarioEstimado) || 0) * (Number(p.comissaoPct) || 0) / 100))}`))) : 'Sem parceiro'],
     gestor() ? ['Executivo', nomeExec(o._carteira)] : null,
     ['Previsão de fechamento', o.previsaoFechamento ? D.fmtData(o.previsaoFechamento) : ''],
     ['Proposta', o.propostaLink ? linkExt(o.propostaLink, 'Abrir proposta') : ''], ['Valor da proposta', o.propostaValor ? brl(o.propostaValor) : ''],
@@ -1278,6 +1342,11 @@ function detVisita(v, c) {
 }
 function detParceiro(p, c) {
   const linhas = R.linhasOportunidades(ST(), { executivo: exec(), parceiroId: p._id }).map(l => {
+    const o = oport(l.id), meus = o ? partsDe(o).filter(x => x.parceiroId === p._id) : [];
+    if (meus.length && o && Array.isArray(o.participantes) && o.participantes.length) {
+      return { ...l, papelNome: meus.map(x => ROT_PAPEL_P[x.papel] || 'Parceiro').join(' + '),
+        comissaoDela: D.round2(meus.reduce((sm, x) => sm + (Number(x.comissaoEstimada ?? D.round2((Number(o.honorarioEstimado) || 0) * (Number(x.comissaoPct) || 0) / 100)) || 0), 0)) };
+    }
     const pap = l.parceiroId === p._id ? 'parceiro' : l.subparceiroId === p._id ? 'subparceiro' : 'indicador';
     const com = pap === 'parceiro' ? l.comissaoParceiroEstimada : pap === 'subparceiro' ? l.comissaoSubparceiroEstimada : l.comissaoIndicadorEstimada;
     return { ...l, papelNome: CAT_NOME[pap].replace(' de negócio', ''), comissaoDela: Number(com) || 0 };
@@ -1306,7 +1375,7 @@ function detParceiro(p, c) {
       el('div', null, 'Honorário gerado', el('b', null, brl(soma(ganhas, 'honorarioEstimado')))),
       el('div', null, 'Mensal fechado', el('b', null, brl(soma(ganhas, 'valorMensal')))),
       el('div', null, 'Comissão prevista', el('b', null, brl(soma(ganhas, 'comissaoDela'))))),
-    card('Contas e oportunidades', tabela([{ chave: 'empresa', titulo: 'Empresa' }, { chave: 'tese', titulo: 'Tese' }, { chave: 'etapaNome', titulo: 'Etapa' }, { chave: 'papelNome', titulo: 'Papel' }, gestor() && !exec() ? { chave: 'executivo', titulo: 'Executivo' } : null,
+    card('Contas e oportunidades', tabela([{ chave: 'empresa', titulo: 'Empresa' }, { chave: 'tese', titulo: 'Produtos' }, { chave: 'etapaNome', titulo: 'Etapa' }, { chave: 'papelNome', titulo: 'Papel' }, gestor() && !exec() ? { chave: 'executivo', titulo: 'Executivo' } : null,
       { chave: 'honorarioEstimado', titulo: 'Honorário', tipo: 'moeda' }, { chave: 'valorMensal', titulo: 'Mensal', tipo: 'moeda' }, { chave: 'comissaoDela', titulo: 'Comissão', tipo: 'moeda' }].filter(Boolean),
     linhas, l => abrirPainel('oportunidade', l.id), 'Nenhuma oportunidade com este parceiro.'), { flush: true, cnt: linhas.length, extra: botoesCSV('parceiro', () => R.gerarCSV(linhas, R.COLUNAS.oportunidades), D.hojeISO().slice(0, 7)) }),
     filhos.length ? card('Subparceiros ligados', el('div', { class: 'lista' }, filhos.map(x => el('div', { class: 'item' },
@@ -1488,12 +1557,13 @@ function telaInicio() {
     el('div', { class: 'grid2' }, el('div', { class: 'stack' }, gestor() ? null : cTar, cAlt, cAgenda, cPend, cConf), el('div', { class: 'stack' }, gestor() ? cTar : null, cFunil, cRank, cCnpj)));
 }
 // ───────── alterações da assistente (auditoria) ─────────
-const ROT_TAB_ALT = { empresas: 'empresa', oportunidades: 'oportunidade', visitas: 'visita', parceiros: 'parceiro', delegacoes: 'tarefa', listas_status: 'lista' };
+const ROT_TAB_ALT = { empresas: 'empresa', oportunidades: 'oportunidade', visitas: 'visita', parceiros: 'parceiro', delegacoes: 'tarefa', listas_status: 'lista',
+  oportunidade_teses: 'produto da oportunidade', oportunidade_participantes: 'participante da oportunidade' };
 const ROT_CAMPO = { razaoSocial: 'razão social', nomeFantasia: 'nome fantasia', telefone: 'telefone', email: 'e-mail', municipio: 'município', uf: 'UF', segmento: 'segmento',
   regimeTributario: 'regime', contatos: 'contatos', observacoes: 'observações', etapa: 'etapa', probabilidade: 'probabilidade', creditoEstimado: 'crédito estimado',
   honorarioEstimado: 'honorário', valorMensal: 'valor mensal', previsaoFechamento: 'previsão', proximaAcao: 'próxima ação', proximaAcaoData: 'data da próxima ação',
   motivoPerda: 'motivo da perda', parceiroId: 'parceiro', subparceiroId: 'subparceiro', indicadorId: 'indicador', status: 'status', data: 'data', hora: 'hora',
-  resultado: 'resultado', proximoPasso: 'próximo passo', motivoCancelamento: 'motivo do cancelamento', objetivo: 'objetivo', titulo: 'título', tese: 'tese',
+  resultado: 'resultado', proximoPasso: 'próximo passo', motivoCancelamento: 'motivo do cancelamento', objetivo: 'objetivo', titulo: 'título', tese: 'produto', teses: 'produtos', teseId: 'produto', comissaoPct: '% comissão', papel: 'papel', creditoEstimado: 'crédito',
   cnpj: 'CNPJ', cnpjStatus: 'consulta CNPJ', parceiroOrigemId: 'parceiro de origem', cobrancas: 'cobrança', prazo: 'prazo', cnpjs: 'CNPJs', motivo: 'motivo' };
 const IGN_CAMPO = new Set(['valorPonderado', 'valorMensalPonderado', 'comissaoParceiroEstimada', 'comissaoParceiroMensal', 'comissaoSubparceiroEstimada', 'comissaoSubparceiroMensal',
   'comissaoIndicadorEstimada', 'comissaoIndicadorMensal', 'comissaoTotalEstimada', 'comissaoTotalMensal', 'cnpjFonte', 'cnpjConsultadoEm', 'cnpjErro', 'id', 'carteiraId']);
@@ -1504,17 +1574,23 @@ function nomeRegistroAlt(a) {
   if (a.tabela === 'parceiros') return parceiro(a.registroId)?.nome || a.depois.nome || 'parceiro';
   if (a.tabela === 'delegacoes') return tarefa(a.registroId)?.titulo || a.depois.titulo || 'tarefa';
   if (a.tabela === 'listas_status') return 'lista ' + a.registroId;
+  if (a.tabela === 'oportunidade_teses' || a.tabela === 'oportunidade_participantes') {
+    const d = { ...a.antes, ...a.depois }, o = oport(d.oportunidadeId);
+    const qual = a.tabela === 'oportunidade_teses' ? (produto(d.teseId)?.nome || d.teseId || '') : (nomeParc(d.parceiroId) || '');
+    return [qual, o ? nomeEmp(o.empresaId) : ''].filter(Boolean).join(' · ');
+  }
   return a.registroId;
 }
 function resumoAlt(a) {
   const cs = a.campos.filter(k => !IGN_CAMPO.has(k));
-  const acao = a.acao === 'criar' ? 'cadastrou' : a.acao === 'descartar' ? 'descartou da' : 'alterou';
+  const acao = a.acao === 'criar' ? 'cadastrou' : a.acao === 'descartar' ? 'descartou da' : a.acao === 'remover' ? 'removeu' : 'alterou';
   const det = a.acao === 'descartar' ? `${(a.depois.cnpjs || []).length} CNPJ(s) · motivo: ${a.depois.motivo || ''}`
     : a.acao === 'editar' && cs.length ? cs.slice(0, 5).map(k => ROT_CAMPO[k] || k).join(', ') + (cs.length > 5 ? '…' : '')
     : (a.depois.etapa && a.tabela === 'oportunidades' ? 'etapa ' + etapa(a.depois.etapa).nome + (a.depois.motivoEtapaInicial ? ' · motivo: ' + a.depois.motivoEtapaInicial : '') : '');
   return { acao, det };
 }
 function abrirAlt(a) {
+  if (a.tabela === 'oportunidade_teses' || a.tabela === 'oportunidade_participantes') { const oid = (a.depois.oportunidadeId || a.antes.oportunidadeId); if (oport(oid)) return abrirPainel('oportunidade', oid); }
   const tipo = { empresas: 'empresa', oportunidades: 'oportunidade', visitas: 'visita', parceiros: 'parceiro' }[a.tabela];
   if (tipo && ({ empresa, oportunidade: oport, visita, parceiro })[tipo](a.registroId)) abrirPainel(tipo, a.registroId);
   else if (a.tabela === 'delegacoes') location.hash = '#tarefas';
@@ -1541,13 +1617,13 @@ let arrastando = null;
 function opsFunil() {
   return ST().oportunidades.filter(daCarteira)
     .filter(o => !S.fun.parceiro || (S.fun.parceiro === '_sem' ? !o.parceiroId : o.parceiroId === S.fun.parceiro))
-    .filter(o => !S.fun.tese || o.tese === S.fun.tese);
+    .filter(o => !S.fun.tese || itensDe(o).some(it => it.teseId === S.fun.tese));
 }
 function abrirFiltrosFunil(ancora) {
   const pop = el('div', { class: 'filtros-pop' },
     el('label', { class: 'fl' }, 'Parceiro', el('select', { id: 'fun-parc', onchange: ev => { S.fun.parceiro = ev.target.value; render(); } },
       opcoes([['_sem', 'Sem parceiro'], ...ST().parceiros.slice().sort((a, b) => String(a.nome).localeCompare(String(b.nome), 'pt-BR')).map(p => [p._id, p.nome])], S.fun.parceiro, 'Todos os parceiros'))),
-    el('label', { class: 'fl' }, 'Tese', el('select', { id: 'fun-tese', onchange: ev => { S.fun.tese = ev.target.value; render(); } }, opcoes(D.TESES, S.fun.tese, 'Todas as teses'))),
+    el('label', { class: 'fl' }, 'Produto', el('select', { id: 'fun-tese', onchange: ev => { S.fun.tese = ev.target.value; render(); } }, opcoes(produtosUI().map(t => [t._id, t.nome]), S.fun.tese, 'Todos os produtos'))),
     el('label', { class: 'chk' }, el('input', { type: 'checkbox', id: 'fun-todos', checked: S.fun.todos, onchange: ev => { S.fun.todos = ev.target.checked; render(); } }), 'Ganhos e perdidos de todos os meses'),
     btn('Limpar filtros', () => { S.fun = { parceiro: '', tese: '', todos: false }; fecharMenu(); render(); }, 'sm ghost'));
   abrirMenu(ancora, [], { conteudo: pop });
@@ -1562,7 +1638,7 @@ function telaFunil() {
     el('div', { class: 'acts' },
       el('button', { type: 'button', class: 'btn' + (nF ? ' on' : ''), id: 'funFiltros', onclick: ev => abrirFiltrosFunil(ev.currentTarget) }, ico('filtro'), 'Filtros', nF ? el('span', { class: 'cnum', style: { background: 'var(--pri-soft)', color: 'var(--pri)' } }, String(nF)) : null),
       el('button', { type: 'button', class: 'btn ghost', id: 'funExp', onclick: ev => menuExportar(ev.currentTarget, [{ bloco: 'funil', rotulo: 'Oportunidades do funil', gerar: () => R.gerarCSV(R.linhasOportunidades(ST(), { executivo: exec(), parceiroId: S.fun.parceiro && S.fun.parceiro !== '_sem' ? S.fun.parceiro : null })
-        .filter(l => !S.fun.tese || l.tese === S.fun.tese).filter(l => S.fun.parceiro !== '_sem' || !l.parceiroId), R.COLUNAS.oportunidades) }], h.slice(0, 7)) }, ico('down'), 'Exportar'),
+        .filter(l => !S.fun.tese || (l.produtos || []).includes(produto(S.fun.tese)?.nome)).filter(l => S.fun.parceiro !== '_sem' || !l.parceiroId), R.COLUNAS.oportunidades) }], h.slice(0, 7)) }, ico('down'), 'Exportar'),
       btn('Oportunidade', () => formOportunidade(), 'pri w', { icone: 'mais' })));
   const kb = el('div', { class: 'kanban' });
   D.ETAPAS.forEach((et, i) => {
@@ -1615,7 +1691,7 @@ function menuCartao(ancora, o, prox) {
 }
 // chips dos participantes da conta (parceiro, subparceiro, indicador); compacto = 1º nome + "+N"
 function participantes(o) {
-  return [['parceiroId', 'Parceiro'], ['subparceiroId', 'Subparceiro'], ['indicadorId', 'Indicador']].filter(([k]) => o[k]).map(([k, r]) => ({ id: o[k], papel: r, nome: nomeParc(o[k]) || '(removido)' }));
+  return partsDe(o).map(p => ({ id: p.parceiroId, papel: ROT_PAPEL_P[p.papel] || 'Parceiro', nome: nomeParc(p.parceiroId) || '(removido)' }));
 }
 function chipsParticipantes(o, compacto = false) {
   const ps = participantes(o);
@@ -1636,7 +1712,7 @@ function cartaoOp(o, prox) {
     if (o.previsaoFechamento && o.previsaoFechamento < h) alerts.push(['bad', 'Previsão vencida']);
     if (et.diasParado && o.atualizadoEm && D.diasEntre(D.isoParaDia(o.atualizadoEm), h) > et.diasParado) alerts.push(['warn', 'Parado']);
   }
-  const sub = [o.titulo && o.titulo !== nomeEmp(o.empresaId) && !o.titulo.startsWith(o.tese + ' – ') ? o.titulo : o.tese, (gestor() && !exec()) ? nomeExec(o._carteira) : ''].filter(Boolean).join(' · ');
+  const sub = [o.titulo && o.titulo !== nomeEmp(o.empresaId) && !o.titulo.startsWith(o.tese + ' – ') ? o.titulo : nomesProdutos(o), (gestor() && !exec()) ? nomeExec(o._carteira) : ''].filter(Boolean).join(' · ');
   let quando = null;
   if (o.etapa === 'ganho' && o.dataFechamento) quando = el('span', { class: 'quando' }, ico('trofeu'), D.fmtData(o.dataFechamento).slice(0, 5));
   else if (o.etapa === 'perdido') quando = el('span', { class: 'quando motivo', title: o.motivoPerda || '' }, o.motivoPerda ? o.motivoPerda : '');
@@ -1649,7 +1725,7 @@ function cartaoOp(o, prox) {
       el('button', { type: 'button', class: 'ibtn mais', 'aria-label': 'Ações', 'aria-haspopup': 'menu', title: 'Ações', onclick: ev => { ev.stopPropagation(); menuCartao(ev.currentTarget, o, prox); } }, ico('dots'))),
     sub ? el('div', { class: 'l' }, sub) : null,
     el('div', { class: 'vals' }, el('span', { class: 'vl' }, o.etapa === 'ganho' ? 'Honorário' : 'Hon.'), el('b', { title: 'Honorário estimado: ' + brl(o.honorarioEstimado) }, curto(o.honorarioEstimado)), o.valorMensal ? el('span', { title: brl(o.valorMensal) + ' por mês' }, '+ ' + curto(o.valorMensal) + '/mês') : null),
-    o.creditoEstimado ? el('div', { class: 'cred', title: 'Crédito estimado: ' + brl(o.creditoEstimado) }, 'Crédito ' + curto(o.creditoEstimado) + (o.honorarioPct ? ' · ' + pct(o.honorarioPct) : '')) : null,
+    o.creditoEstimado ? el('div', { class: 'cred', title: 'Crédito estimado: ' + brl(o.creditoEstimado) }, 'Crédito ' + curto(o.creditoEstimado) + (o.honorarioPct && itensDe(o).length <= 1 ? ' · ' + pct(o.honorarioPct) : (itensDe(o).length > 1 ? ' · ' + itensDe(o).length + ' produtos' : ''))) : null,
     el('div', { class: 'rod' },
       chipsParticipantes(o, true),
       quando),
@@ -1824,6 +1900,7 @@ function telaRelatorios() {
     { bloco: 'resumo', rotulo: 'Resumo do mês (indicadores)', gerar: () => R.gerarCSV(R.linhasTotais(T), R.COLUNAS_TOTAIS) },
     gestor() ? { bloco: 'executivos', rotulo: 'Por executivo', gerar: () => R.gerarCSV(linhasExec, R.COLUNAS.porExecutivo) } : null,
     { bloco: 'parceiros', rotulo: 'Por parceiro', gerar: () => R.gerarCSV(r.porParceiro || [], R.COLUNAS.porParceiro) },
+    { bloco: 'produtos', rotulo: 'Por produto', gerar: () => R.gerarCSV(r.porProduto || [], R.COLUNAS.porProduto) },
     { bloco: 'fechados', rotulo: 'Contratos fechados', gerar: () => R.gerarCSV(r.fechados || [], R.COLUNAS.oportunidades) },
     { bloco: 'visitas', rotulo: 'Visitas do mês', gerar: () => R.gerarCSV(r.visitas || [], R.COLUNAS.visitas) },
     { bloco: 'etapas', rotulo: 'Pipeline por etapa', gerar: () => R.gerarCSV(r.porEtapa || [], R.COLUNAS.porEtapa || [C('nome', 'Etapa'), C('quantidade', 'Qtde', 'numero'), C('credito', 'Crédito', 'moeda'), C('honorario', 'Honorário', 'moeda'), C('ponderado', 'Ponderado', 'moeda'), C('mensal', 'Mensal', 'moeda')]) },
@@ -1881,18 +1958,20 @@ function telaRelatorios() {
   return el('div', null, head, kpisMes(F.ano, F.mes), charts,
     el('h2', { style: { margin: '28px 0 12px', fontSize: '16px' } }, 'Outros indicadores'), mets,
     cardFeitoAssistente(),
+    bloco('produtos', 'Por produto', [C('nome', 'Produto'), C('fechados', 'Fechados', 'numero'), C('creditoFechado', 'Crédito fechado', 'moeda'), C('honorarioFechado', 'Honorário fechado', 'moeda'),
+      C('mensalFechado', 'Mensal fechado', 'moeda'), C('pipelineAbertas', 'Em aberto', 'numero'), C('pipelineHonorario', 'Honorário em aberto', 'moeda'), C('perdidos', 'Perdidos', 'numero')], r.porProduto || []),
     gestor() ? bloco('executivos', 'Por executivo', colsExec, linhasExecVis, null, linhasExec.filter(l => !linhasExecVis.includes(l)).map(l => l.nome)) : null,
     bloco('parceiros', 'Por parceiro, subparceiro e indicador', [C('nome', 'Nome'), C('categoriaNome', 'Categoria'), C('contasComoParceiro', 'Como parceiro', 'numero'), C('contasComoSubparceiro', 'Como subparc.', 'numero'),
       C('contasComoIndicador', 'Como indicador', 'numero'), C('fechados', 'Fechados', 'numero'), C('honorarioFechado', 'Honorário das contas', 'moeda'),
       C('pipelineAbertas', 'Abertas', 'numero'), C('comissaoPrevista', 'Comissão total', 'moeda'), C('comissaoMensalPrevista', 'Comissão mensal', 'moeda')],
     linhasParcVis, l => l.parceiroId && abrirPainel('parceiro', l.parceiroId), (r.porParceiro || []).filter(l => l.parceiroId && !linhasParcVis.includes(l)).map(l => l.nome)),
-    bloco('fechados', 'Contratos fechados', [C('dataFechamento', 'Data', 'data'), C('empresa', 'Empresa'), ger ? C('executivo', 'Executivo') : null, C('tese', 'Tese'), C('parceiro', 'Parceiro'),
+    bloco('fechados', 'Contratos fechados', [C('dataFechamento', 'Data', 'data'), C('empresa', 'Empresa'), ger ? C('executivo', 'Executivo') : null, C('tese', 'Produtos'), C('participantesTexto', 'Participantes'),
       C('honorarioEstimado', 'Honorário', 'moeda'), C('valorMensal', 'Mensal', 'moeda'), C('comissaoParceiroEstimada', 'Comissão', 'moeda')].filter(Boolean), r.fechados || [], abrirOp),
     bloco('visitas', 'Visitas do mês', [C('data', 'Data', 'data'), C('hora', 'Hora'), C('empresa', 'Empresa'), ger ? C('executivo', 'Executivo') : null, C('tipo', 'Tipo'), C('status', 'Status'),
       C('resultado', 'Resultado'), C('proximoPasso', 'Próximo passo')].filter(Boolean), r.visitas || [], l => abrirPainel('visita', l.id)),
     bloco('etapas', 'Pipeline por etapa (situação atual)', [C('nome', 'Etapa'), C('quantidade', 'Qtde', 'numero'), C('credito', 'Crédito', 'moeda'), C('honorario', 'Honorário', 'moeda'),
       C('ponderado', 'Ponderado', 'moeda'), C('mensal', 'Mensal', 'moeda')], r.porEtapa || []),
-    bloco('perdidos', 'Perdidos', [C('dataPerda', 'Data', 'data'), C('empresa', 'Empresa'), ger ? C('executivo', 'Executivo') : null, C('tese', 'Tese'), C('motivoPerda', 'Motivo'),
+    bloco('perdidos', 'Perdidos', [C('dataPerda', 'Data', 'data'), C('empresa', 'Empresa'), ger ? C('executivo', 'Executivo') : null, C('tese', 'Produtos'), C('motivoPerda', 'Motivo'),
       C('honorarioEstimado', 'Honorário', 'moeda')].filter(Boolean), r.perdidos || [], abrirOp),
     bloco('motivos', 'Motivos de perda', [C('motivo', 'Motivo'), C('quantidade', 'Qtde', 'numero'), C('pct', '%', 'pct')], r.motivosPerda || []));
 }
@@ -1914,7 +1993,71 @@ function cardFeitoAssistente() {
     : vazioBonito('Nada feito pela assistente', ex ? 'Nenhuma alteração da assistente nesta carteira.' : 'Quando a assistente cadastrar ou editar algo, aparece aqui.', { icone: 'check', neutro: true });
   return card('Feito pela assistente', corpo, { id: 'rel-assist', flush: true, cnt: F.itens ? F.itens.length : null, extra: atualizar });
 }
-const TELAS = { listas: () => telaListas(), usuarios: () => telaUsuarios(), tarefas: telaTarefas, inicio: telaInicio, funil: telaFunil, empresas: telaEmpresas, agenda: telaAgenda, parceiros: telaParceiros, relatorios: telaRelatorios };
+// ───────────────────────── PRODUTOS (cadastro: gestor grava; todos consultam) ─────────────────────────
+function formProduto(id = null) {
+  if (!S.demo && !D.podeGerenciarProdutos()) return aviso('Produtos', 'Só o gestor cadastra e altera produtos.');
+  novoForm();
+  const t = id ? produto(id) : null;
+  if (id && !t) return aviso('Produto', TRAD.nao_encontrado);
+  const v = t || { ambito: 'Federal', regimes: [], ativo: true, ordem: 100 };
+  const regs = el('div', { class: 'fld full', 'data-row': 'regimes' }, el('label', null, 'Vale para os regimes *'),
+    el('div', { class: 'chips regs' }, REG_PROD().map(r => el('label', { class: 'fchip' }, el('input', { type: 'checkbox', 'data-reg': r, checked: (v.regimes || []).includes(r) }), rotReg(r)))),
+    el('div', { class: 'dica' }, 'Marque um ou mais. MEI não é atendido pela AVM. "Sem fins lucrativos" = imunes/isentas da Receita.'),
+    el('div', { class: 'err', 'data-err': 'regimes', id: 'eregimes' }));
+  const corpo = el('div', { class: 'grid' },
+    campo({ k: 'nome', l: 'Nome do produto', req: true, max: 60, full: true }, v.nome),
+    campo({ k: 'ambito', l: 'Âmbito', t: 'select', req: true, vazio: null, op: AMB() }, v.ambito),
+    campo({ k: 'ordem', l: 'Ordem na lista', t: 'pct', dica: 'Menor aparece primeiro.' }, String(v.ordem ?? 100)),
+    regs,
+    campo({ k: 'descricao', l: 'Descrição (opcional)', t: 'textarea', max: 500, full: true }, v.descricao),
+    campo({ k: 'ativo', l: 'Produto ativo (aparece nas oportunidades novas)', t: 'check', full: true }, v.ativo !== false));
+  return modalForm({ titulo: t ? 'Editar produto' : 'Novo produto', kind: 'produto', id, corpo, tamanho: 'sm', permitir: () => D.podeGerenciarProdutos(),
+    onSalvar: async form => {
+      const raw = lerRaw(corpo);
+      const dados = { nome: raw.nome.trim(), ambito: raw.ambito, ordem: Math.round(nParse(raw.ordem) || 0), descricao: raw.descricao.trim(), ativo: !!raw.ativo,
+        regimes: $$('[data-reg]', corpo).filter(i => i.checked).map(i => i.dataset.reg) };
+      const val = D.validarProduto(dados);
+      if (!val.ok) { setErros(form, val.erros, 'Confira os campos destacados.'); return false; }
+      return await D.salvarProduto(dados, id);
+    } });
+}
+async function excluirProdutoUi(id) {
+  const t = produto(id);
+  if (!await confirmar('Excluir produto', `Excluir "${t?.nome || 'produto'}"? Só dá para excluir produto que nunca foi usado.`, { ok: 'Excluir', perigo: true })) return;
+  try { await D.excluirProduto(id); toast('Produto excluído'); } catch (e) { aviso('Não foi possível excluir', msgErro(e)); }
+}
+async function ativarProduto(id, ativo) {
+  try { await D.salvarProduto({ ativo }, id); toast(ativo ? 'Produto ativado' : 'Produto desativado'); } catch (e) { aviso('Produtos', msgErro(e)); }
+}
+function telaProdutos() {
+  const F = S.prod || (S.prod = { ambito: '', inativos: false });
+  const pode = !S.demo && typeof D.podeGerenciarProdutos === 'function' && D.podeGerenciarProdutos() && podeEscrever();
+  const todos = produtosUI();
+  const lista = todos.filter(t => (!F.ambito || t.ambito === F.ambito) && (F.inativos || t.ativo !== false));
+  const uso = id => (S.demo || typeof D.usoProduto !== 'function') ? 0 : D.usoProduto(id);
+  const head = el('div', { class: 'phead' }, el('div', { class: 'tt' }, el('h1', null, 'Produtos'),
+    el('div', { class: 'sub' }, `${plural(todos.filter(t => t.ativo !== false).length, 'produto ativo', 'produtos ativos')} · cada produto vale para um ou mais regimes`)),
+    el('div', { class: 'acts' }, pode ? btn('Produto', () => formProduto(), 'pri', { icone: 'mais' }) : null));
+  const tb = el('div', { class: 'tbar' },
+    el('select', { id: 'prod-amb', class: 'fsel' + (F.ambito ? ' on' : ''), 'aria-label': 'Âmbito', onchange: ev => { F.ambito = ev.target.value; render(); } }, opcoes(AMB(), F.ambito, 'Todos os âmbitos')),
+    el('label', { class: 'fchip' }, el('input', { type: 'checkbox', checked: F.inativos, onchange: ev => { F.inativos = ev.target.checked; render(); } }), 'Mostrar desativados'));
+  const grupos = AMB().filter(a => !F.ambito || a === F.ambito).map(a => {
+    const ts = lista.filter(t => (t.ambito || 'Federal') === a);
+    if (!ts.length) return null;
+    return card(a, el('div', { class: 'lista' }, ts.map(t => el('div', { class: 'item prod-item', 'data-id': t._id },
+      el('div', { class: 'main' }, el('strong', null, t.nome, t.ativo === false ? el('span', { class: 'tag', style: { marginLeft: '8px' } }, 'Desativado') : null),
+        el('span', { class: 'chips', style: { marginTop: '4px' } }, (t.regimes || []).map(r => tag(rotReg(r), 'info'))),
+        t.descricao ? el('span', { class: 'sub' }, t.descricao) : null),
+      el('span', { class: 'sub', title: 'Oportunidades que usam este produto' }, plural(uso(t._id), 'oportunidade', 'oportunidades')),
+      pode ? el('div', { class: 'ia' }, btn('Editar', () => formProduto(t._id), 'sm ghost', { icone: 'lapis' }),
+        btn(t.ativo === false ? 'Ativar' : 'Desativar', () => ativarProduto(t._id, t.ativo === false), 'sm ghost'),
+        uso(t._id) ? null : btn('Excluir', () => excluirProdutoUi(t._id), 'sm ghost perigo')) : null))), { flush: true, cnt: ts.length, cls: 'grupo-prod' });
+  }).filter(Boolean);
+  return el('div', null, head, tb, grupos.length ? el('div', { class: 'stack' }, grupos)
+    : el('div', { class: 'card' }, vazioBonito(vz('Nenhum produto', 'teses'), pode ? 'Cadastre o primeiro produto.' : 'O gestor cadastra os produtos.', { icone: 'moeda', neutro: true })),
+    !pode && !S.demo ? el('p', { class: 'dica' }, 'Consulta: só o gestor cadastra e altera produtos.') : null);
+}
+const TELAS = { produtos: telaProdutos, listas: () => telaListas(), usuarios: () => telaUsuarios(), tarefas: telaTarefas, inicio: telaInicio, funil: telaFunil, empresas: telaEmpresas, agenda: telaAgenda, parceiros: telaParceiros, relatorios: telaRelatorios };
 
 
 // ───────────────────────── TAREFAS DELEGADAS (gestor/assistente delegam; executivo conclui) ─────────────────────────
@@ -2066,7 +2209,7 @@ function abrirBusca() {
     if (q) {
       const ps = ST().parceiros.filter(p => normBusca([p.nome, p.empresa, p.municipio].join(' ')).includes(q)).slice(0, 5);
       if (ps.length) { out.push({ h: 'Parceiros' }); ps.forEach(p => out.push({ ic: 'aperto', t: p.nome, s: [p.empresa, p.tipo].filter(Boolean).join(' · '), go: () => abrirPainel('parceiro', p._id) })); }
-      const os = ST().oportunidades.filter(daCarteira).filter(o => normBusca([o.titulo, o.tese, nomeEmp(o.empresaId)].join(' ')).includes(q)).slice(0, 5);
+      const os = ST().oportunidades.filter(daCarteira).filter(o => normBusca([o.titulo, nomesProdutos(o), nomeEmp(o.empresaId)].join(' ')).includes(q)).slice(0, 5);
       if (os.length) { out.push({ h: 'Oportunidades' }); os.forEach(o => out.push({ ic: 'etapa', t: o.titulo || o.tese, s: etapa(o.etapa).nome + ' · ' + brl(o.honorarioEstimado), go: () => abrirPainel('oportunidade', o._id) })); }
     } else {
       out.push({ h: 'Ir para' });
@@ -2281,7 +2424,7 @@ function formDistribuir() {
   novoForm();
   const corpo = el('div', { class: 'grid' },
     campo({ k: 'carteira', l: 'Executivo (carteira de destino)', t: 'select', req: true, full: true, op: carteirasAtivas().map(c => [c.uid, c.rotulo || c.nome]), vazio: 'Selecione…' }, exec() || ''),
-    campo({ k: 'tese', l: 'Tese da oportunidade', t: 'select', req: true, full: true, op: D.TESES }, 'Revisão geral'),
+    campo({ k: 'tese', l: 'Produto da oportunidade', t: 'select', req: true, full: true, op: produtosUI().filter(t => t.ativo).map(t => [t._id, t.nome]) }, produtosUI().some(t => t._id === 'revisao-geral' && t.ativo) ? 'revisao-geral' : (produtosUI().find(t => t.ativo)?._id || '')),
     el('p', { class: 'dica full' }, `${plural(cnpjs.length, 'empresa vai', 'empresas vão')} para a carteira escolhida, cada uma com uma oportunidade em "Prospecção". CNPJs que já estão em alguma carteira são pulados.`));
   modalForm({ titulo: 'Distribuir para executivo', kind: 'distribuir', corpo, rotulo: `Distribuir ${cnpjs.length}`, permitir: () => dono(), onSalvar: async form => {
     const raw = lerRaw(form);
@@ -2416,7 +2559,7 @@ function restaurarFoco(f) {
   e.focus({ preventScroll: true }); if (f.s && f.s[0] != null) try { e.setSelectionRange(f.s[0], f.s[1]); } catch {}
 }
 // I-7: coleções que cada tela usa (snapshot de outra coleção não redesenha a tela)
-const DEP = { listas: ['listas', 'listaStatus', 'carteiras'], usuarios: ['usuarios', 'carteiras'], inicio: null, relatorios: null, tarefas: ['delegacoes', 'empresas', 'oportunidades', 'carteiras'], funil: ['oportunidades', 'empresas', 'parceiros', 'carteiras'], empresas: ['empresas', 'carteiras'],
+const DEP = { produtos: ['teses', 'oportunidades'], listas: ['listas', 'listaStatus', 'carteiras'], usuarios: ['usuarios', 'carteiras'], inicio: null, relatorios: null, tarefas: ['delegacoes', 'empresas', 'oportunidades', 'carteiras'], funil: ['oportunidades', 'empresas', 'parceiros', 'carteiras'], empresas: ['empresas', 'carteiras'],
   agenda: ['visitas', 'empresas', 'oportunidades', 'carteiras'], parceiros: ['parceiros', 'oportunidades', 'empresas'] };
 const DEP_HOJE = ['visitas', 'oportunidades', 'empresas', 'carteiras', 'delegacoes'];
 let rafPend = false, mudou = new Set(), forcar = false, esperaMenu = false;
@@ -2482,6 +2625,7 @@ function renderTopo() {
   for (const c of $$('[data-r=inicio] .cnt')) { c.hidden = !nTot; c.textContent = nTot > 99 ? '99+' : String(nTot); }
   for (const a of $$('[data-r=tarefas]')) a.hidden = !(S.pronto && m && gestor());
   for (const a of $$('[data-r=listas], [data-r=usuarios]')) a.hidden = !(S.pronto && m && gestor() && !S.demo);
+  for (const a of $$('[data-r=produtos]')) a.hidden = !(S.pronto && m);
   const nPendU = (S.pronto && m && dono() && !S.demo) ? pendentesU().length : 0;
   for (const c of $$('[data-r=usuarios] .cnt')) { c.hidden = !nPendU; c.textContent = String(nPendU); }
   const nVenc = (S.pronto && m && gestor()) ? vencidasT(exec()).length : 0;

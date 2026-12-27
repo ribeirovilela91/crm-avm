@@ -53,7 +53,31 @@ export const ETAPAS = [
   { id: 'perdido', nome: 'Perdido', ordem: 9, prob: 0, diasParado: null, aberta: false },
 ];
 export const ETAPA_POR_ID = Object.fromEntries(ETAPAS.map((e) => [e.id, e]));
+// TESES = nomes da semente (demonstração/compatibilidade). Os PRODUTOS de verdade vêm da tabela teses (STORE.teses).
 export const TESES = ['PIS/COFINS', 'INSS/Previdenciário', 'IRPJ/CSLL', 'ICMS', 'ICMS-ST', 'Revisão geral', 'Planejamento', 'Outro'];
+export const AMBITOS = ['Federal', 'Estadual', 'Municipal'];
+// regimes que um produto pode atender ("Imune/Isenta" da Receita aparece como "Sem fins lucrativos"); MEI fica fora
+export const REGIMES_PRODUTO = ['Lucro Real', 'Lucro Presumido', 'Lucro Arbitrado', 'Simples Nacional', 'Imune/Isenta'];
+export const rotuloRegime = (r) => (r === 'Imune/Isenta' ? 'Sem fins lucrativos' : String(r || ''));
+// Espelho da semente da tabela teses (schema.sql) — usado só no modo demonstração. A fonte de verdade é o banco.
+const _RLPA = ['Lucro Real', 'Lucro Presumido', 'Lucro Arbitrado'];
+export const SEMENTE_PRODUTOS = Object.freeze([
+  { _id: 'pis-cofins', nome: 'PIS/COFINS', ambito: 'Federal', regimes: ['Lucro Real'], ordem: 10 },
+  { _id: 'inss', nome: 'INSS/Previdenciário', ambito: 'Federal', regimes: _RLPA, ordem: 20 },
+  { _id: 'irpj-csll', nome: 'IRPJ/CSLL', ambito: 'Federal', regimes: _RLPA, ordem: 30 },
+  { _id: 'icms', nome: 'ICMS', ambito: 'Estadual', regimes: [..._RLPA, 'Simples Nacional'], ordem: 40 },
+  { _id: 'icms-st', nome: 'ICMS-ST', ambito: 'Estadual', regimes: [..._RLPA, 'Simples Nacional'], ordem: 50 },
+  { _id: 'revisao-geral', nome: 'Revisão geral', ambito: 'Federal', regimes: [..._RLPA, 'Simples Nacional'], ordem: 60 },
+  { _id: 'planejamento', nome: 'Planejamento', ambito: 'Federal', regimes: [..._RLPA, 'Simples Nacional'], ordem: 70 },
+  { _id: 'outro', nome: 'Outro', ambito: 'Federal', regimes: [..._RLPA, 'Simples Nacional'], ordem: 80 },
+].map((t) => Object.freeze({ ...t, ativo: true, descricao: '' })));
+// mensagem quando nenhum produto vale para o regime da empresa
+export function msgSemProduto(emp) {
+  const r = String(emp?.regimeTributario || '');
+  if (r === 'MEI') return 'A AVM não atende MEI: não há produtos para este regime.';
+  if (r && r !== 'Desconhecido') return `Nenhum produto ativo vale para o regime ${rotuloRegime(r)}. O gestor pode marcar o regime na tela Produtos.`;
+  return 'Nenhum produto ativo cadastrado. O gestor cadastra na tela Produtos.';
+}
 export const MOTIVOS_PERDA = ['Sem crédito relevante', 'Simples/MEI ou regime inadequado', 'Já atendido por concorrente',
   'Preço/honorário', 'Contador do cliente barrou', 'Receio de fiscalização/risco', 'Sem retorno', 'Sem decisor/timing',
   'Documentos não enviados', 'Outro'];
@@ -224,21 +248,46 @@ export function esc(s) {
 
 // ------------------------------------------------------------ cálculo
 const num0 = (v) => { const x = typeof v === 'number' ? v : parseNumero(v); return Number.isFinite(x) ? x : 0; };
+// honorário de um produto da oportunidade (manual ou crédito × %)
+export function honorarioItem(it) {
+  return it && it.honorarioManual ? round2(num0(it.honorarioEstimado)) : round2(num0(it?.creditoEstimado) * num0(it?.honorarioPct) / 100);
+}
+// Com o.itens (produtos) e/ou o.participantes, soma como o banco (crm_derivados); sem eles, usa os campos antigos.
 export function calcularEstimativas(op) {
   const o = op || {};
-  const credito = num0(o.creditoEstimado);
-  const pct = num0(o.honorarioPct);
-  const mensal = num0(o.valorMensal);
-  const comPct = num0(o.comissaoParceiroPct);
-  const subPct = num0(o.comissaoSubparceiroPct);
-  const indPct = num0(o.comissaoIndicadorPct);
+  const temItens = Array.isArray(o.itens) && o.itens.length > 0;
+  const credito = temItens ? round2(o.itens.reduce((s, it) => s + num0(it.creditoEstimado), 0)) : num0(o.creditoEstimado);
+  const mensal = temItens ? round2(o.itens.reduce((s, it) => s + num0(it.valorMensal), 0)) : num0(o.valorMensal);
+  const pct = temItens ? (o.itens.length === 1 ? num0(o.itens[0].honorarioPct) : null) : num0(o.honorarioPct);
   let prob;
   if (o.etapa === 'ganho') prob = 100;
   else if (o.etapa === 'perdido') prob = 0;
   else if (o.probabilidade === null || o.probabilidade === undefined || o.probabilidade === '') prob = ETAPA_POR_ID[o.etapa]?.prob ?? 0;
   else prob = num0(o.probabilidade);
-  const honorarioEstimado = o.honorarioManual ? round2(num0(o.honorarioEstimado)) : round2(credito * pct / 100);
-  return {
+  const honorarioEstimado = temItens ? round2(o.itens.reduce((s, it) => s + honorarioItem(it), 0))
+    : (o.honorarioManual ? round2(num0(o.honorarioEstimado)) : round2(credito * pct / 100));
+  const extra = temItens ? { creditoEstimado: credito, valorMensal: mensal, honorarioManual: o.itens.some((it) => it.honorarioManual === true),
+    honorarioPct: pct !== null ? pct : (credito > 0 ? Math.min(100, round2(honorarioEstimado * 100 / credito)) : num0(o.itens[0].honorarioPct)) } : {};
+  if (Array.isArray(o.participantes)) {
+    const soma = (papel, base) => round2(o.participantes.filter((p) => p.papel === papel).reduce((s, p) => s + round2(base * num0(p.comissaoPct) / 100), 0));
+    const pri = (papel) => o.participantes.find((p) => p.papel === papel) || null;
+    const r = {};
+    for (const pp of PAPEIS_OPORTUNIDADE) {
+      const C = pp.papel === 'parceiro' ? 'Parceiro' : pp.papel === 'subparceiro' ? 'Subparceiro' : 'Indicador';
+      r[pp.campoId] = pri(pp.papel)?.parceiroId || null;
+      r[pp.campoPct] = num0(pri(pp.papel)?.comissaoPct);
+      r[`comissao${C}Estimada`] = soma(pp.papel, honorarioEstimado);
+      r[`comissao${C}Mensal`] = soma(pp.papel, mensal);
+    }
+    return { ...extra, honorarioEstimado, ...r,
+      comissaoTotalEstimada: round2(r.comissaoParceiroEstimada + r.comissaoSubparceiroEstimada + r.comissaoIndicadorEstimada),
+      comissaoTotalMensal: round2(r.comissaoParceiroMensal + r.comissaoSubparceiroMensal + r.comissaoIndicadorMensal),
+      valorPonderado: round2(honorarioEstimado * prob / 100), valorMensalPonderado: round2(mensal * prob / 100) };
+  }
+  const comPct = num0(o.comissaoParceiroPct);
+  const subPct = num0(o.comissaoSubparceiroPct);
+  const indPct = num0(o.comissaoIndicadorPct);
+  return { ...extra,
     honorarioEstimado,
     comissaoParceiroEstimada: round2(honorarioEstimado * comPct / 100),
     comissaoParceiroMensal: round2(mensal * comPct / 100),
@@ -359,9 +408,50 @@ function normOportunidade(o) {
     observacoes: str(o.observacoes, 2000),
     motivoEtapaInicial: str(o.motivoEtapaInicial, 300),   // justificativa de quem cria já em etapa avançada (exigida da assistente)
   };
+  if (Array.isArray(o.itens)) r.itens = o.itens.map(normItem);
+  if (Array.isArray(o.participantes)) r.participantes = o.participantes.map(normParticipante);
   if (r.etapa === 'ganho') r.probabilidade = 100;
   if (r.etapa === 'perdido') r.probabilidade = 0;
-  return Object.assign(r, calcularEstimativas(r));
+  Object.assign(r, calcularEstimativas(r));
+  if (r.itens && r.itens.length) r.tese = nomeProduto(r.itens[0].teseId) || r.tese;
+  return r;
+}
+// produto (item) da oportunidade e participante — formato do front
+const CAMPOS_ITEM = ['teseId', 'creditoEstimado', 'honorarioPct', 'honorarioManual', 'honorarioEstimado', 'valorMensal', 'observacao'];
+function normItem(it) {
+  it = it || {};
+  const x = { teseId: str(it.teseId), creditoEstimado: round2(numero(it.creditoEstimado)),
+    honorarioPct: (it.honorarioPct === undefined || it.honorarioPct === null || it.honorarioPct === '') ? HONORARIO_PCT_PADRAO : numero(it.honorarioPct),
+    honorarioManual: it.honorarioManual === true, honorarioEstimado: round2(numero(it.honorarioEstimado)), valorMensal: round2(numero(it.valorMensal)),
+    observacao: str(it.observacao, 300) };
+  x.honorarioEstimado = honorarioItem(x);
+  return x;
+}
+export const PAPEIS_PARTICIPANTE = ['parceiro', 'subparceiro', 'indicador'];
+function normParticipante(p) {
+  p = p || {};
+  return { parceiroId: str(p.parceiroId), papel: PAPEIS_PARTICIPANTE.includes(p.papel) ? p.papel : 'parceiro',
+    comissaoPct: (p.comissaoPct === undefined || p.comissaoPct === null || p.comissaoPct === '') ? null : numero(p.comissaoPct) };
+}
+function nomeProduto(id) { const t = _tab.teses.get(String(id || '')); return t ? str(t.nome) : ''; }
+
+// ------------------------------------------------------------ produtos (cadastro: tabela teses)
+const CAMPOS_PRODUTO = ['nome', 'ambito', 'regimes', 'ativo', 'ordem', 'descricao'];
+function normProduto(t) {
+  t = t || {};
+  return { nome: str(t.nome, 60), ambito: AMBITOS.includes(t.ambito) ? t.ambito : 'Federal',
+    regimes: Array.isArray(t.regimes) ? REGIMES_PRODUTO.filter((r) => t.regimes.includes(r)) : [],
+    ativo: t.ativo !== false, ordem: Number.isFinite(Number(t.ordem)) && t.ordem !== '' && t.ordem !== null ? Math.round(Number(t.ordem)) : 100,
+    descricao: str(t.descricao, 500) };
+}
+function normProdutoLido(t) { return { ...t, ...normProduto(t) }; }
+export function validarProduto(tt) {
+  const t = normProduto(tt);
+  const erros = {};
+  if (!t.nome) erros.nome = 'Informe o nome do produto.';
+  if (tt && tt.ambito && !AMBITOS.includes(tt.ambito)) erros.ambito = 'Âmbito inválido.';
+  if (!t.regimes.length) erros.regimes = 'Marque pelo menos 1 regime.';
+  return resultado(erros);
 }
 
 const CAMPOS_VISITA = ['empresaId', 'oportunidadeId', 'data', 'hora', 'tipo', 'status', 'objetivo', 'local', 'resultado',
@@ -446,7 +536,27 @@ export function validarOportunidade(op) {
   const o = normOportunidade(op);
   const erros = {};
   if (!o.empresaId) erros.empresaId = 'Escolha a empresa.';
-  if (!TESES.includes(o.tese)) erros.tese = 'Escolha a tese.';
+  if (o.itens) {
+    if (!o.itens.length) erros.itens = 'Escolha pelo menos 1 produto.';
+    const vistos = new Set();
+    o.itens.forEach((it, i) => {
+      if (!it.teseId) erros[`itens.${i}.teseId`] = 'Escolha o produto.';
+      else if (vistos.has(it.teseId)) erros[`itens.${i}.teseId`] = 'Produto repetido.';
+      vistos.add(it.teseId);
+      if (!pctOk(it.honorarioPct)) erros[`itens.${i}.honorarioPct`] = 'Percentual entre 0 e 100.';
+      for (const c of ['creditoEstimado', 'valorMensal', 'honorarioEstimado']) if (!(it[c] >= 0)) erros[`itens.${i}.${c}`] = 'Valor não pode ser negativo.';
+    });
+  } else if (!o.tese) erros.tese = 'Escolha o produto.';
+  if (o.participantes) {
+    const vistos = new Set();
+    o.participantes.forEach((p, i) => {
+      if (!p.parceiroId) erros[`participantes.${i}.parceiroId`] = 'Escolha o parceiro.';
+      const k = p.parceiroId + '|' + p.papel;
+      if (p.parceiroId && vistos.has(k)) erros[`participantes.${i}.parceiroId`] = 'Participante repetido no mesmo papel.';
+      vistos.add(k);
+      if (p.comissaoPct !== null && !pctOk(p.comissaoPct)) erros[`participantes.${i}.comissaoPct`] = 'Percentual entre 0 e 100.';
+    });
+  }
   const et = ETAPA_POR_ID[o.etapa];
   if (!et) erros.etapa = 'Etapa inválida.';
   for (const pp of PAPEIS_OPORTUNIDADE) if (!pctOk(o[pp.campoPct])) erros[pp.campoPct] = 'Percentual entre 0 e 100.';
@@ -586,14 +696,15 @@ function urlSite() {
 }
 
 // ============================================================ estado do módulo
-export const STORE = { empresas: [], oportunidades: [], visitas: [], parceiros: [], carteiras: [], delegacoes: [], listas: [], listaStatus: [], usuarios: [], alteracoes: [] };
+export const STORE = { empresas: [], oportunidades: [], visitas: [], parceiros: [], carteiras: [], delegacoes: [], listas: [], listaStatus: [], usuarios: [], alteracoes: [], teses: [] };
 
 let _sb = null, _me = null, _sessao = null, _perfil = null, _recuperacao = false;
 let _estado = { estado: 'carregando', lento: false, mensagem: '', motivo: '' };
 let _onChange = () => {}, _onStatus = () => {};
 let _iniciado = false;
 const _tab = { carteiras: new Map(), empresas: new Map(), oportunidades: new Map(), visitas: new Map(), parceiros: new Map(),
-  delegacoes: new Map(), listas: new Map(), perfis: new Map() };
+  delegacoes: new Map(), listas: new Map(), perfis: new Map(), teses: new Map(), oportunidade_teses: new Map(), oportunidade_participantes: new Map() };
+const FILHAS_OP = ['oportunidade_teses', 'oportunidade_participantes'];
 const _listaStatus = new Map();   // cnpj -> item (lista aberta)
 const _carregado = {};            // tipo -> boolean
 const _filas = new Map();         // caminho -> Promise
@@ -613,7 +724,7 @@ export function estado() { return { ..._estado, jaPronto: _jaPronto, carregado: 
 export function jaPronto() { return _jaPronto; }
 function carregado() {
   const o = {};
-  for (const t of ['empresas', 'oportunidades', 'visitas', 'parceiros', 'carteiras', 'delegacoes', 'listas']) o[t] = !!(_me && _carregado[t]);
+  for (const t of ['empresas', 'oportunidades', 'visitas', 'parceiros', 'carteiras', 'delegacoes', 'listas', 'teses']) o[t] = !!(_me && _carregado[t]);
   return o;
 }
 function setEstado(novo, extra = {}) {
@@ -658,7 +769,7 @@ const VAZIO_NULL = new Set([...TS, ...DATAS]);
 const NUMERICOS = new Set(['comissaoParceiroPct', 'comissaoSubparceiroPct', 'comissaoIndicadorPct', 'creditoEstimado', 'honorarioPct',
   'honorarioEstimado', 'valorMensal', 'comissaoParceiroEstimada', 'comissaoParceiroMensal', 'comissaoSubparceiroEstimada',
   'comissaoSubparceiroMensal', 'comissaoIndicadorEstimada', 'comissaoIndicadorMensal', 'comissaoTotalEstimada', 'comissaoTotalMensal',
-  'probabilidade', 'valorPonderado', 'valorMensalPonderado', 'propostaValor', 'comissaoPct', 'total']);
+  'probabilidade', 'valorPonderado', 'valorMensalPonderado', 'propostaValor', 'comissaoPct', 'total', 'comissaoEstimada', 'comissaoMensal']);
 const CAMPOS_CARTEIRA = ['gerenciada', 'nome', 'tipo', 'apelido', 'ativo'];
 // campos graváveis pelo front, por tabela (o resto é do banco: id, carteira_id, carimbos)
 const CAMPOS_TAB = {
@@ -668,6 +779,7 @@ const CAMPOS_TAB = {
   visitas: () => CAMPOS_VISITA,
   parceiros: () => CAMPOS_PARCEIRO,
   delegacoes: () => CAMPOS_DELEGACAO,
+  teses: () => CAMPOS_PRODUTO,
 };
 function paraLinha(tabela, o) {
   const r = {};
@@ -687,6 +799,7 @@ function caminhoDe(tabela, row) {
     case 'parceiros': return `parceiros/${row.id}`;
     case 'delegacoes': return `delegacoes/${row.carteira_id}/itens/${row.id}`;
     case 'listas': return `listas/${row.id}`;
+    case 'teses': return `teses/${row.id}`;
     default: return `carteiras/${row.carteira_id}/${tabela}/${row.id}`;
   }
 }
@@ -708,6 +821,7 @@ function alvo(path) {
   if (s[0] === 'carteiras' && s.length === 4 && ['empresas', 'oportunidades', 'visitas'].includes(s[2])) return { tabela: s[2], id: s[3], carteira: s[1] };
   if (s[0] === 'delegacoes' && s.length === 4) return { tabela: 'delegacoes', id: s[3], carteira: s[1] };
   if (s[0] === 'parceiros' && s.length === 2) return { tabela: 'parceiros', id: s[1], carteira: null };
+  if (s[0] === 'teses' && s.length === 2) return { tabela: 'teses', id: s[1], carteira: null };
   throw new ErroCRM('desconhecido', 'Caminho inválido: ' + path);
 }
 
@@ -725,6 +839,19 @@ function reconstruir(tipo) {
     tipo = 'usuarios';
   } else if (tipo === 'listaStatus') {
     STORE.listaStatus = [..._listaStatus.values()];
+  } else if (tipo === 'teses') {
+    STORE.teses = [..._tab.teses.values()].map(normProdutoLido).sort((a, b) => a.ordem - b.ordem || a.nome.localeCompare(b.nome, 'pt-BR'));
+    reconstruir('oportunidades');
+  } else if (tipo === 'oportunidades' || FILHAS_OP.includes(tipo)) {
+    // cada oportunidade leva os seus produtos (itens) e participantes
+    const ordemTese = new Map(STORE.teses.map((t, i) => [t._id, i]));
+    const itens = new Map(), parts = new Map();
+    for (const it of _tab.oportunidade_teses.values()) { if (!itens.has(it.oportunidadeId)) itens.set(it.oportunidadeId, []); itens.get(it.oportunidadeId).push(it); }
+    for (const pp of _tab.oportunidade_participantes.values()) { if (!parts.has(pp.oportunidadeId)) parts.set(pp.oportunidadeId, []); parts.get(pp.oportunidadeId).push(pp); }
+    STORE.oportunidades = [..._tab.oportunidades.values()].map((o) => ({ ...o,
+      itens: (itens.get(o._id) || []).sort((a, b) => (ordemTese.get(a.teseId) ?? 999) - (ordemTese.get(b.teseId) ?? 999)),
+      participantes: (parts.get(o._id) || []).sort((a, b) => (a.ordem || 0) - (b.ordem || 0) || String(a.criadoEm).localeCompare(String(b.criadoEm))) }));
+    tipo = 'oportunidades';
   } else {
     STORE[tipo] = [..._tab[tipo].values()];
   }
@@ -746,6 +873,7 @@ function removerLinha(tabela, id) {
   if (id === undefined || id === null) return;
   const m = tabela === 'perfis' ? _tab.perfis : _tab[tabela];
   if (!m) return;
+  if (tabela === 'oportunidades') for (const t of FILHAS_OP) for (const [k, v] of _tab[t]) if (v.oportunidadeId === String(id)) _tab[t].delete(k);
   if (m.delete(tabela === 'perfis' ? id : String(id))) reconstruir(tabela === 'perfis' ? 'perfis' : tabela);
 }
 function limparTudo() {
@@ -755,7 +883,7 @@ function limparTudo() {
   for (const k of Object.keys(STORE)) STORE[k] = [];
   _cacheMunicipio.clear();
   _listaAberta = null;
-  agendarChange(['empresas', 'oportunidades', 'visitas', 'parceiros', 'carteiras', 'delegacoes', 'listas', 'listaStatus', 'usuarios', 'alteracoes']);
+  agendarChange(['empresas', 'oportunidades', 'visitas', 'parceiros', 'carteiras', 'delegacoes', 'listas', 'listaStatus', 'usuarios', 'alteracoes', 'teses']);
 }
 
 // ------------------------------------------------------------ erros do banco/Auth
@@ -1092,7 +1220,8 @@ export async function desativarUsuario(id, ativo = false) {
 }
 
 // ============================================================ sessão -> carga -> realtime
-const TABELAS_CARGA = () => ['perfis', 'carteiras', 'parceiros', 'empresas', 'oportunidades', 'visitas', 'delegacoes', ...(verTudo() ? ['listas'] : [])];
+const TABELAS_CARGA = () => ['perfis', 'carteiras', 'parceiros', 'teses', 'empresas', 'oportunidades', 'oportunidade_teses', 'oportunidade_participantes',
+  'visitas', 'delegacoes', ...(verTudo() ? ['listas'] : [])];
 async function selecionarTudo(tabela, filtro = null, ordem = 'id') {
   const todos = [];
   const PAG = 1000;
@@ -1133,7 +1262,7 @@ function evento(tabela, payload) {
 // ------------------------------------------------------------ alterações feitas pela assistente (auditoria)
 // STORE.alteracoes = o que a assistente mudou na carteira de quem está logado e ainda não foi marcado como visto
 // (bloco "Alterações na sua carteira" do Início). O gestor consulta tudo com listarAlteracoesAssistente().
-const TABELAS_ALTERACOES = ['empresas', 'oportunidades', 'visitas'];
+const TABELAS_ALTERACOES = ['empresas', 'oportunidades', 'visitas', 'oportunidade_teses', 'oportunidade_participantes'];
 let _timerAlt = null, _seqAlt = 0;
 function ehPerfilAssistente(uid) { const p = uid && _tab.perfis.get(uid); return !!(p && p.papel === 'assistente'); }
 const camelObj = (o) => Object.fromEntries(Object.entries(o && typeof o === 'object' ? o : {}).map(([k, v]) => [camel(k), v]));
@@ -1677,6 +1806,13 @@ async function recarregarEmpresa(id) {
     if (falhou(r)) continue;
     for (const row of r.data || []) aplicarLinha(t, row);
   }
+  const ids = falhou(o) ? [] : (o.data || []).map((x) => x.id);
+  if (ids.length) {
+    for (const t of FILHAS_OP) {
+      const rr = await _sb.from(t).select('*').in('oportunidade_id', ids);
+      if (!falhou(rr)) for (const row of rr.data || []) aplicarLinha(t, row);
+    }
+  }
 }
 export async function transferirEmpresa(id, uidDestino) {
   guardaDados();
@@ -1711,21 +1847,6 @@ function aplicarEtapa(op, etapaNova, etapaAnterior, probInformada) {
   if (etapaNova === 'perdido') { op.probabilidade = 0; if (!op.dataPerda) op.dataPerda = hojeISO(); }
   return op;
 }
-// Copia a % do cadastro ao escolher/trocar participante sem % informada; sem participante -> 0.
-function aplicarParticipantes(bruto, base, entrada) {
-  for (const pp of PAPEIS_OPORTUNIDADE) {
-    const novo = idOuNull(bruto[pp.campoId]);
-    bruto[pp.campoId] = novo;
-    if (!novo) { bruto[pp.campoPct] = 0; continue; }
-    const mudou = !base || novo !== idOuNull(base[pp.campoId]);
-    const v = entrada[pp.campoPct];
-    if (mudou && (v === undefined || v === null || v === '')) {
-      const p = acharParceiro(novo);
-      bruto[pp.campoPct] = p ? (p.comissaoPct ?? COMISSAO_PCT_PADRAO) : 0;
-    }
-  }
-  return bruto;
-}
 export function sugerirParceiroPai(subparceiroId) {
   const p = acharParceiro(subparceiroId);
   return (p && categoriaParceiro(p) === 'subparceiro' && p.parceiroPaiId) ? p.parceiroPaiId : null;
@@ -1741,19 +1862,23 @@ function exigirGanhoLivre(base, payload) {
   if (Object.keys(payload).some((k) => !LIVRES_GANHO.includes(k))) throw erroGanho('alterar valores, participantes ou datas de');
 }
 export function podeEditarGanho() { return !!(_me && _me.isOwner); }
-// Assistente: % de honorário, % dos participantes e honorário manual não são da alçada dela. Na criação valem os
-// padrões e a % do cadastro de cada participante; na edição, o que já estava (participante novo -> % do cadastro).
-function travarValoresAssistente(op, base) {
-  if (!ehAssistente()) return op;
-  op.honorarioPct = base ? base.honorarioPct : HONORARIO_PCT_PADRAO;
-  op.honorarioManual = base ? base.honorarioManual : false;
-  if (base && base.honorarioManual) op.honorarioEstimado = base.honorarioEstimado;
-  for (const pp of PAPEIS_OPORTUNIDADE) {
-    const pid = idOuNull(op[pp.campoId]);
-    if (base && pid === idOuNull(base[pp.campoId])) op[pp.campoPct] = base[pp.campoPct];
-    else op[pp.campoPct] = pid ? (acharParceiro(pid)?.comissaoPct ?? COMISSAO_PCT_PADRAO) : 0;
+// Assistente: % de honorário, honorário manual e % dos participantes não são da alçada dela (o banco também trava).
+// Na criação valem os padrões e a % do cadastro; na edição, o que já estava (produto/participante novo -> padrão/cadastro).
+const pctCadastro = (pid) => { const p = acharParceiro(pid); return p ? (p.comissaoPct ?? COMISSAO_PCT_PADRAO) : null; };
+function travarValoresAssistente(itens, parts, base) {
+  if (!ehAssistente()) return;
+  const bItens = new Map((base?.itens || []).map((it) => [it.teseId, it]));
+  for (const it of itens || []) {
+    const b = bItens.get(it.teseId);
+    it.honorarioPct = b ? b.honorarioPct : HONORARIO_PCT_PADRAO;
+    it.honorarioManual = b ? b.honorarioManual : false;
+    if (b && b.honorarioManual) it.honorarioEstimado = b.honorarioEstimado;
   }
-  return op;
+  const bParts = new Map((base?.participantes || []).map((p) => [p.parceiroId + '|' + p.papel, p]));
+  for (const p of parts || []) {
+    const b = bParts.get(p.parceiroId + '|' + p.papel);
+    p.comissaoPct = b ? b.comissaoPct : pctCadastro(p.parceiroId);
+  }
 }
 const erroGanhoAssistente = () => ERRO_ASSISTENTE('marcar Ganho (contrato fechado)', 'ganho_so_gestor');
 function tituloAuto(o) {
@@ -1762,87 +1887,188 @@ function tituloAuto(o) {
   return str(`${o.tese} – ${nomeEmpresa(e)}`, 120);
 }
 
+// ------------------------------------------------------------ produtos disponíveis para a empresa (regime)
+export function produtoPorNome(nome) {
+  const n = str(nome).toLowerCase();
+  const t = STORE.teses.find((x) => x.nome.toLowerCase() === n || x._id === str(nome));
+  return t ? t._id : '';
+}
+// [{...produto, habilitado, motivo}] — ativos (e os já usados em `incluir`); regime vazio/Desconhecido: todos habilitados
+export function produtosParaEmpresa(emp, { incluir = [], lista = null } = {}) {
+  const reg = str(emp?.regimeTributario);
+  const conhecido = !!reg && reg !== 'Desconhecido';
+  return (lista || STORE.teses).filter((t) => t.ativo || incluir.includes(t._id)).map((t) => {
+    const ok = t.ativo && (!conhecido || t.regimes.includes(reg));
+    return { ...t, habilitado: ok, motivo: ok ? '' : (!t.ativo ? 'Produto desativado' : `Não se aplica a ${rotuloRegime(reg)}`) };
+  });
+}
+export function regimeConhecido(emp) { const r = str(emp?.regimeTributario); return !!r && r !== 'Desconhecido'; }
+function exigirProdutosValidos(itens, base, emp) {
+  if (!base && !produtosParaEmpresa(emp).some((p) => p.habilitado)) {
+    const m = msgSemProduto(emp);
+    throw new ErroCRM('validacao', m, { campos: { itens: m }, motivo: 'sem_produto' });
+  }
+  const reg = str(emp?.regimeTributario);
+  for (const it of itens || []) {
+    if (base && (base.itens || []).some((b) => b.teseId === it.teseId)) continue;   // produto que já estava
+    const t = STORE.teses.find((x) => x._id === it.teseId);
+    const m = !t ? 'Produto inválido.' : !t.ativo ? `O produto "${t.nome}" está desativado.`
+      : (regimeConhecido(emp) && !t.regimes.includes(reg)) ? `O produto "${t.nome}" não se aplica a ${rotuloRegime(reg)}.` : '';
+    if (m) throw new ErroCRM('validacao', m, { campos: { itens: m }, motivo: 'tese_regime' });
+  }
+}
+// formato antigo (tese + valores + parceiroId/subparceiroId/indicadorId) -> produtos e participantes
+const CHAVES_VALOR = ['tese', 'teseId', 'creditoEstimado', 'honorarioPct', 'honorarioManual', 'honorarioEstimado', 'valorMensal'];
+function itensDaEntrada(entrada, base) {
+  if (Array.isArray(entrada.itens)) return entrada.itens.map((it) => normItem({ ...it, teseId: it.teseId || produtoPorNome(it.tese) }));
+  if (!base) {
+    return [normItem({ teseId: entrada.teseId || produtoPorNome(entrada.tese), creditoEstimado: entrada.creditoEstimado, honorarioPct: entrada.honorarioPct,
+      honorarioManual: entrada.honorarioManual, honorarioEstimado: entrada.honorarioEstimado, valorMensal: entrada.valorMensal })];
+  }
+  if (!CHAVES_VALOR.some((k) => k in entrada)) return undefined;
+  if ((base.itens || []).length > 1) {
+    const m = 'Esta oportunidade tem vários produtos: altere os valores em cada produto.';
+    throw new ErroCRM('validacao', m, { campos: { itens: m } });
+  }
+  const it = { ...((base.itens || [])[0] || {}) };
+  if ('tese' in entrada || 'teseId' in entrada) it.teseId = entrada.teseId || produtoPorNome(entrada.tese) || it.teseId;
+  for (const k of ['creditoEstimado', 'honorarioPct', 'honorarioManual', 'honorarioEstimado', 'valorMensal']) if (k in entrada) it[k] = entrada[k];
+  return [normItem(it)];
+}
+function participantesDaEntrada(entrada, base) {
+  if (Array.isArray(entrada.participantes)) {
+    return entrada.participantes.map(normParticipante).map((p) => ({ ...p, comissaoPct: p.comissaoPct ?? pctCadastro(p.parceiroId) }));
+  }
+  if (!PAPEIS_OPORTUNIDADE.some((pp) => pp.campoId in entrada || pp.campoPct in entrada)) return base ? undefined : [];
+  let lista = (base?.participantes || []).map((p) => ({ ...p }));
+  for (const pp of PAPEIS_OPORTUNIDADE) {
+    if (!(pp.campoId in entrada) && !(pp.campoPct in entrada)) continue;
+    const atual = lista.find((p) => p.papel === pp.papel);
+    const novo = pp.campoId in entrada ? idOuNull(entrada[pp.campoId]) : (atual?.parceiroId || null);
+    lista = lista.filter((p) => p !== atual);
+    if (!novo) continue;
+    const v = entrada[pp.campoPct];
+    const pct = (v !== undefined && v !== null && v !== '') ? numero(v) : (atual && atual.parceiroId === novo ? atual.comissaoPct : pctCadastro(novo));
+    lista.push({ parceiroId: novo, papel: pp.papel, comissaoPct: pct });
+  }
+  return lista;
+}
+const sigItens = (l) => JSON.stringify((l || []).map(normItem).map((it) => CAMPOS_ITEM.map((k) => it[k])).sort((a, b) => String(a[0]).localeCompare(String(b[0]))));
+const sigParts = (l) => JSON.stringify((l || []).map((p) => [p.parceiroId, p.papel, p.comissaoPct === null || p.comissaoPct === undefined ? null : Number(p.comissaoPct)]));
+// campos da oportunidade que o front grava (o resto é derivado no banco)
+const EDITAVEIS_OP = ['empresaId', 'titulo', 'etapa', 'probabilidade', 'previsaoFechamento', 'propostaLink', 'propostaValor', 'dataFechamento',
+  'dataPerda', 'motivoPerda', 'motivoPerdaTexto', 'proximaAcao', 'proximaAcaoData', 'observacoes'];
+function aplicarResultadoOp(r) {
+  if (!r || !r.oportunidade) return;
+  const oid = String(r.oportunidade.id);
+  _tab.oportunidades.set(oid, deLinha('oportunidades', r.oportunidade));
+  for (const [t, chave] of [['oportunidade_teses', 'teses'], ['oportunidade_participantes', 'participantes']]) {
+    for (const [k, v] of _tab[t]) if (v.oportunidadeId === oid) _tab[t].delete(k);
+    for (const row of r[chave] || []) _tab[t].set(String(row.id), deLinha(t, row));
+  }
+  reconstruir('oportunidades');
+}
+
+// Cria/edita a oportunidade com os PRODUTOS (dados.itens: [{teseId, creditoEstimado, honorarioPct, honorarioManual,
+// honorarioEstimado, valorMensal, observacao}]) e os PARTICIPANTES (dados.participantes: [{parceiroId, papel, comissaoPct}]).
+// O formato antigo (tese/creditoEstimado/... e parceiroId/subparceiroId/indicadorId) continua aceito.
+// Tudo numa transação no banco (RPC salvar_oportunidade); crédito, honorário, comissões e ponderados são derivados lá.
 export async function salvarOportunidade(dados, id = null) {
   guardaDados();
   const entrada = semInternos(dados);
   for (const k of CALCULADOS_OP) delete entrada[k];
-  // honorarioEstimado só é mantido se honorarioManual; senão calcularEstimativas recalcula.
-
-  if (!id) {
-    const emp = acharEmpresa(entrada.empresaId);
-    if (!emp) throw new ErroCRM('validacao', 'Escolha a empresa.', { campos: { empresaId: 'Escolha a empresa.' } });
-    exigir(emp, 'Empresa');
-    const uid = emp._carteira;
-    const etapa = str(entrada.etapa) || 'prospeccao';
-    if (!ETAPA_POR_ID[etapa]) throw new ErroCRM('validacao', 'Etapa inválida.', { campos: { etapa: 'Etapa inválida.' } });
-    if (ehAssistente() && etapa === 'ganho') throw erroGanhoAssistente();
-    if (ehAssistente() && etapa !== 'prospeccao' && !motivoOk(entrada.motivoEtapaInicial)) {
-      const m = `Informe o motivo para criar já em "${ETAPA_POR_ID[etapa].nome}" (mínimo ${MIN_MOTIVO} letras).`;
-      throw new ErroCRM('validacao', m, { campos: { motivoEtapaInicial: m } });
-    }
-    const bruto = aplicarParticipantes({ honorarioPct: HONORARIO_PCT_PADRAO, ...entrada, etapa }, null, entrada);
-    let op = travarValoresAssistente(normOportunidade(bruto), null);
-    op.historico = [];
-    aplicarEtapa(op, etapa, null, entrada.probabilidade);
-    op.titulo = tituloAuto(op);
-    op = normOportunidade(op);
-    exigirValido(validarOportunidade(op));
-    const collPath = `carteiras/${uid}/oportunidades`;
-    const nid = novoId(collPath);
-    await escrever(`${collPath}/${nid}`, 'set', { ...op, ...carimboNovo() });
-    return nid;
-  }
-
-  const item = exigir(acharOportunidade(id), 'Oportunidade');
-  const base = normOportunidade(item);
-  delete entrada.motivoEtapaInicial;   // só na criação
-  if (entrada.empresaId !== undefined && entrada.empresaId !== base.empresaId) {
-    const emp = acharEmpresa(entrada.empresaId);
-    if (!emp || emp._carteira !== item._carteira) {
-      throw new ErroCRM('validacao', 'A empresa deve ser da mesma carteira.', { campos: { empresaId: 'A empresa deve ser da mesma carteira.' } });
+  let item = null, base = null;
+  if (id) {
+    item = exigir(acharOportunidade(id), 'Oportunidade');
+    base = normOportunidade(item);
+    delete entrada.motivoEtapaInicial;   // só na criação
+    if (entrada.empresaId !== undefined && entrada.empresaId !== base.empresaId) {
+      const e2 = acharEmpresa(entrada.empresaId);
+      if (!e2 || e2._carteira !== item._carteira) {
+        throw new ErroCRM('validacao', 'A empresa deve ser da mesma carteira.', { campos: { empresaId: 'A empresa deve ser da mesma carteira.' } });
+      }
     }
   }
-  const bruto = aplicarParticipantes({ ...base, ...entrada }, base, entrada);
-  const etapaNova = str(bruto.etapa) || base.etapa;
+  const emp = acharEmpresa(entrada.empresaId ?? base?.empresaId);
+  if (!emp) throw new ErroCRM('validacao', 'Escolha a empresa.', { campos: { empresaId: 'Escolha a empresa.' } });
+  const etapaNova = str(entrada.etapa) || (base ? base.etapa : 'prospeccao');
   if (!ETAPA_POR_ID[etapaNova]) throw new ErroCRM('validacao', 'Etapa inválida.', { campos: { etapa: 'Etapa inválida.' } });
-  if (base.etapa === 'ganho' && etapaNova !== 'ganho' && !_me.isOwner) throw erroGanho('reabrir');
-  if (ehAssistente() && etapaNova === 'ganho' && base.etapa !== 'ganho') throw erroGanhoAssistente();
-  let op = travarValoresAssistente(normOportunidade(bruto), base);
+  if (base && base.etapa === 'ganho' && etapaNova !== 'ganho' && !_me.isOwner) throw erroGanho('reabrir');
+  if (ehAssistente() && etapaNova === 'ganho' && base?.etapa !== 'ganho') throw erroGanhoAssistente();
+  if (!base && ehAssistente() && etapaNova !== 'prospeccao' && !motivoOk(entrada.motivoEtapaInicial)) {
+    const m = `Informe o motivo para criar já em "${ETAPA_POR_ID[etapaNova].nome}" (mínimo ${MIN_MOTIVO} letras).`;
+    throw new ErroCRM('validacao', m, { campos: { motivoEtapaInicial: m } });
+  }
+  const itens = itensDaEntrada(entrada, base);
+  const parts = participantesDaEntrada(entrada, base);
+  travarValoresAssistente(itens, parts, base);
+  if (!base || itens !== undefined) exigirProdutosValidos(itens, base, emp);
+  for (const k of [...CHAVES_VALOR, 'itens', 'participantes', ...PAPEIS_OPORTUNIDADE.flatMap((pp) => [pp.campoId, pp.campoPct])]) delete entrada[k];
+  let op = normOportunidade({ ...(base || {}), ...entrada, etapa: etapaNova,
+    itens: itens ?? base?.itens ?? [], participantes: parts ?? base?.participantes ?? [] });
   let probInf = entrada.probabilidade;
-  if (etapaNova !== base.etapa && probInf !== undefined && parseNumero(probInf) === base.probabilidade) probInf = undefined;
-  op.historico = base.historico;
-  op.etapaEm = base.etapaEm;
-  aplicarEtapa(op, etapaNova, base.etapa, probInf);
+  if (base && etapaNova !== base.etapa && probInf !== undefined && parseNumero(probInf) === base.probabilidade) probInf = undefined;
+  op.historico = base ? base.historico : [];
+  op.etapaEm = base ? base.etapaEm : '';
+  aplicarEtapa(op, etapaNova, base ? base.etapa : null, probInf);
   op.titulo = tituloAuto(op);
   op = normOportunidade(op);
   exigirValido(validarOportunidade(op));
-  const payload = diferencas(item, op, CAMPOS_OPORTUNIDADE);
-  exigirGanhoLivre(base, payload);
-  if (Object.keys(payload).length) await escrever(item._path, 'update', { ...payload, ...carimboEdicao() });
-  return id;
+  const camposOp = base ? diferencas(item, op, EDITAVEIS_OP) : Object.fromEntries(EDITAVEIS_OP.map((k) => [k, op[k]]));
+  if (!base && op.motivoEtapaInicial) camposOp.motivoEtapaInicial = op.motivoEtapaInicial;
+  const itensMudaram = !base || (itens !== undefined && sigItens(itens) !== sigItens(base.itens));
+  const partsMudaram = !base ? parts.length > 0 : (parts !== undefined && sigParts(parts) !== sigParts(base.participantes));
+  if (base) exigirGanhoLivre(base, { ...camposOp, ...(itensMudaram ? { itens: 1 } : {}), ...(partsMudaram ? { participantes: 1 } : {}) });
+  if (base && !Object.keys(camposOp).length && !itensMudaram && !partsMudaram) return id;
+  const nid = id || novoId();
+  const pDados = paraLinha('oportunidades', camposOp);
+  if (!base) { pDados.id = nid; if (camposOp.motivoEtapaInicial) pDados.motivo_etapa_inicial = camposOp.motivoEtapaInicial; }
+  const pTeses = itensMudaram ? op.itens.map((it) => ({ tese_id: it.teseId, credito_estimado: it.creditoEstimado, honorario_pct: it.honorarioPct,
+    honorario_manual: it.honorarioManual, honorario_estimado: it.honorarioEstimado, valor_mensal: it.valorMensal, observacao: it.observacao })) : null;
+  const pParts = partsMudaram || !base ? (parts ?? []).map((p, i) => ({ parceiro_id: p.parceiroId, papel: p.papel, comissao_pct: p.comissaoPct, ordem: i })) : null;
+  const caminho = item ? item._path : `carteiras/${emp._carteira}/oportunidades/${nid}`;
+  const ger = _geracao;
+  const r = await enfileirar(caminho, () => rpc('salvar_oportunidade', { p_id: base ? id : null, p_dados: limparGravacao(pDados), p_teses: pTeses, p_participantes: pParts }));
+  if (ger === _geracao) aplicarResultadoOp(r);
+  return nid;
 }
 
 export async function mudarEtapa(opId, etapa, extras = {}) {
   guardaDados();
-  const item = exigir(acharOportunidade(opId), 'Oportunidade');
+  exigir(acharOportunidade(opId), 'Oportunidade');
   if (!ETAPA_POR_ID[etapa]) throw new ErroCRM('validacao', 'Etapa inválida.', { campos: { etapa: 'Etapa inválida.' } });
-  if (item.etapa === 'ganho' && etapa !== 'ganho' && !_me.isOwner) throw erroGanho('reabrir');
-  if (ehAssistente() && etapa === 'ganho' && item.etapa !== 'ganho') throw erroGanhoAssistente();
   const ex = semInternos(extras);
   for (const k of ['etapa', 'etapaEm', 'historico', 'empresaId', 'motivoEtapaInicial']) delete ex[k];
-  const base = normOportunidade(item);
-  for (const k of CALCULADOS_OP) delete ex[k];
-  const bruto = aplicarParticipantes({ ...base, ...ex }, base, ex);
-  let op = travarValoresAssistente(normOportunidade(bruto), base);
-  op.historico = base.historico;
-  op.etapaEm = base.etapaEm;
-  aplicarEtapa(op, etapa, base.etapa, ex.probabilidade);
-  op = normOportunidade(op);
-  exigirValido(validarOportunidade(op));
-  const payload = diferencas(item, op, CAMPOS_OPORTUNIDADE);
-  exigirGanhoLivre(base, payload);
+  return salvarOportunidade({ ...ex, etapa }, opId);
+}
+
+// ============================================================ PRODUTOS (cadastro do gestor; tabela teses)
+export function podeGerenciarProdutos() { return !!(_me && _me.isOwner); }
+export function usoProduto(id) { let n = 0; for (const it of _tab.oportunidade_teses.values()) if (it.teseId === id) n++; return n; }
+export async function salvarProduto(dados, id = null) {
+  guardaDados();
+  if (!_me.isOwner) throw new ErroCRM('sem_permissao', 'Só o gestor cadastra e altera produtos.', { motivo: 'produtos_so_gestor' });
+  const entrada = semInternos(dados);
+  const item = id ? exigir(STORE.teses.find((t) => t._id === id), 'Produto') : null;
+  const bruto = { ...(item || {}), ...entrada };
+  exigirValido(validarProduto(bruto));
+  const t = normProduto(bruto);
+  if (STORE.teses.some((x) => x._id !== id && x.nome.trim().toLowerCase() === t.nome.trim().toLowerCase())) {
+    throw new ErroCRM('validacao', 'Já existe um produto com este nome.', { campos: { nome: 'Já existe um produto com este nome.' } });
+  }
+  if (!item) { const nid = novoId(); await escrever(`teses/${nid}`, 'set', { ...t, ...carimboNovo() }); return nid; }
+  const payload = diferencas(item, t, CAMPOS_PRODUTO);
   if (Object.keys(payload).length) await escrever(item._path, 'update', { ...payload, ...carimboEdicao() });
-  return opId;
+  return id;
+}
+export async function excluirProduto(id) {
+  guardaDados();
+  if (!_me.isOwner) throw new ErroCRM('sem_permissao', 'Só o gestor exclui produtos.', { motivo: 'produtos_so_gestor' });
+  const item = exigir(STORE.teses.find((t) => t._id === id), 'Produto');
+  const n = usoProduto(id);
+  if (n) throw new ErroCRM('tem_vinculos', `Produto em uso em ${n} oportunidade(s): desative em vez de excluir.`, { oportunidades: n, visitas: 0 });
+  await escrever(item._path, 'delete');
+  return id;
 }
 
 export async function excluirOportunidade(id) {
@@ -2011,7 +2237,7 @@ export function podeAlterarComissaoParceiro() { return !!(_me && _me.isOwner); }
 // Vínculos de um parceiro no STORE: oportunidades em QUALQUER papel, empresas (origem) e subparceiros ligados a ele.
 export function vinculosParceiro(id) {
   return {
-    oportunidades: STORE.oportunidades.filter((o) => PAPEIS_OPORTUNIDADE.some((pp) => o[pp.campoId] === id)).length,
+    oportunidades: STORE.oportunidades.filter((o) => PAPEIS_OPORTUNIDADE.some((pp) => o[pp.campoId] === id) || (o.participantes || []).some((p) => p.parceiroId === id)).length,
     empresas: STORE.empresas.filter((e) => e.parceiroOrigemId === id).length,
     subparceiros: STORE.parceiros.filter((p) => p._id !== id && p.parceiroPaiId === id).length,
   };
@@ -2318,7 +2544,7 @@ export async function distribuirDaLista(listaId, cnpjs, carteira, { tese = 'Revi
   guardaDados();
   if (!_me.isOwner) throw new ErroCRM('sem_permissao', 'Só o gestor distribui empresas das listas.', { motivo: 'listas_so_gestor' });
   if (!carteira || !_tab.carteiras.has(carteira)) throw new ErroCRM('validacao', 'Escolha o executivo.', { campos: { carteira: 'Escolha o executivo.' } });
-  if (!TESES.includes(tese)) throw new ErroCRM('validacao', 'Tese inválida.', { campos: { tese: 'Tese inválida.' } });
+  if (!STORE.teses.some((t) => t.ativo && (t._id === tese || t.nome === tese))) throw new ErroCRM('validacao', 'Produto inválido ou desativado.', { campos: { tese: 'Produto inválido ou desativado.' } });
   const lista = [...new Set((cnpjs || []).map(normalizarCnpj))];
   const criadas = [], puladas = [];
   let interrompido = null;

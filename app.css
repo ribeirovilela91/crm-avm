@@ -644,3 +644,24 @@ input.ro-campo{background:var(--line2);cursor:not-allowed}
 .logo-m img{height:34px;width:auto}
 body.auth-on main{padding:0;max-width:none;margin:0}
 .auth-logo .auth-crm{margin-left:12px;padding-left:12px;border-left:1px solid var(--line);font-size:13px;font-weight:600;letter-spacing:.28em;color:light-dark(#6B7280,#9FB3A8);line-height:24px}
+/* produtos (teses) da oportunidade e cadastro de produtos */
+.produtos{display:flex;flex-direction:column;gap:12px}
+.prod-grupo{display:flex;flex-direction:column;gap:6px}
+.prod-grupo>.subt,.fwrap .subt{font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--mut)}
+.prod{border:1px solid var(--line);border-radius:var(--r-sm);padding:8px 12px;background:var(--surf)}
+.prod.on{border-color:var(--pri);background:var(--pri-soft)}
+.prod.off{opacity:.6}
+.prod .chk{display:flex;align-items:center;gap:8px;font-weight:500;cursor:pointer}
+.prod .motivo{color:var(--mut);font-weight:400}
+.prod-vals{margin-top:8px}
+.parts .part{display:grid;grid-template-columns:minmax(190px,1fr) minmax(0,1.6fr) minmax(96px,.55fr) auto;gap:10px;align-items:start;margin-bottom:10px}
+.parts .part>.btn{align-self:center}
+@media (max-width:760px){
+  .parts .part{grid-template-columns:minmax(0,1fr);gap:8px;padding:12px;border:1px solid var(--line);border-radius:var(--r-sm)}
+  .parts .part>.btn{justify-self:start}
+}
+.aviso-neutro{display:flex;gap:8px;align-items:flex-start;padding:10px 12px;border-radius:var(--r-sm);background:var(--line2);color:var(--ink);font-size:14px}
+.aviso-neutro svg{flex:none;margin-top:2px;color:var(--mut)}
+.regs{flex-wrap:wrap;gap:6px}
+.prod-item .chips .tag{font-size:11.5px}
+

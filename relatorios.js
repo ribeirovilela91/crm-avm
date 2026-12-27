@@ -111,13 +111,30 @@ function comissaoTotalMensal(op) { return round2(comissaoMensal(op) + comissaoSu
 // Participantes de uma oportunidade: [{pid, papel, com, comMensal}]
 const PAPEIS = ['parceiro', 'subparceiro', 'indicador'];
 function participantes(op) {
+  // vários participantes por oportunidade (oportunidade_participantes): comissão de cada um calculada no banco
+  if (Array.isArray(op.participantes) && op.participantes.length) {
+    return op.participantes.map((p) => ({ pid: p.parceiroId, papel: PAPEIS.includes(p.papel) ? p.papel : 'parceiro',
+      com: Number.isFinite(Number(p.comissaoEstimada)) ? num(p.comissaoEstimada) : round2(num(op.honorarioEstimado) * num(p.comissaoPct) / 100),
+      comMensal: Number.isFinite(Number(p.comissaoMensal)) ? num(p.comissaoMensal) : round2(num(op.valorMensal) * num(p.comissaoPct) / 100) }));
+  }
   const out = [];
   if (op.parceiroId) out.push({ pid: op.parceiroId, papel: 'parceiro', com: comissao(op), comMensal: comissaoMensal(op) });
   if (op.subparceiroId) out.push({ pid: op.subparceiroId, papel: 'subparceiro', com: comissaoSub(op), comMensal: comissaoSubMensal(op) });
   if (op.indicadorId) out.push({ pid: op.indicadorId, papel: 'indicador', com: comissaoInd(op), comMensal: comissaoIndMensal(op) });
   return out;
 }
-function temParticipante(op, pid) { return op.parceiroId === pid || op.subparceiroId === pid || op.indicadorId === pid; }
+function temParticipante(op, pid) {
+  return op.parceiroId === pid || op.subparceiroId === pid || op.indicadorId === pid || (Array.isArray(op.participantes) && op.participantes.some((p) => p.parceiroId === pid));
+}
+// Produtos de uma oportunidade: [{teseId, nome, credito, honorario, mensal}] (sem itens: a tese antiga como 1 produto)
+function produtosOp(ix, op) {
+  if (Array.isArray(op.itens) && op.itens.length) {
+    return op.itens.map((it) => ({ teseId: str(it.teseId), nome: ix.nomeProduto(it.teseId) || str(it.teseId),
+      credito: num(it.creditoEstimado), honorario: it.honorarioManual ? num(it.honorarioEstimado) : round2(num(it.creditoEstimado) * num(it.honorarioPct) / 100),
+      mensal: num(it.valorMensal) }));
+  }
+  return [{ teseId: str(op.tese), nome: str(op.tese) || '(sem produto)', credito: num(op.creditoEstimado), honorario: num(op.honorarioEstimado), mensal: num(op.valorMensal) }];
+}
 export const CATEGORIAS_PARCEIRO = Object.freeze({ parceiro: 'Parceiro', subparceiro: 'Subparceiro', indicador: 'Indicador de negócio' });
 function categoriaDe(p) { const c = p && p.categoria; return CATEGORIAS_PARCEIRO[c] ? c : 'parceiro'; }
 
@@ -160,6 +177,7 @@ function indices(store) {
   const s = store || {};
   const carteiras = Array.isArray(s.carteiras) ? s.carteiras : [];
   const parceiros = Array.isArray(s.parceiros) ? s.parceiros : [];
+  const produtos = new Map((Array.isArray(s.teses) ? s.teses : []).map((t) => [t._id, str(t.nome)]));
   const idxCnpj = indiceCnpjs(s.cnpjs);
   const empresas = dedup(Array.isArray(s.empresas) ? s.empresas : [], (g) => {
     const uid = idxCnpj.get(str(g[0].cnpj).replace(/\D/g, ''));
@@ -184,6 +202,7 @@ function indices(store) {
   const cartById = new Map(carteiras.map((c) => [c._id, c]));
   const emailExec = (uid) => { const c = cartById.get(uid); return c && c.email && !c.gerenciada ? str(c.email) : ''; };
   return {
+    nomeProduto: (id) => produtos.get(str(id)) || '',
     carteiras, empresas, oportunidades, visitas, parceiros,
     empresa: map(empresas),
     oportunidade: map(oportunidades),
@@ -262,7 +281,9 @@ function linhaOportunidade(ix, op, hoje) {
     empresaId: str(op.empresaId), empresa: nomeEmp(e), cnpj: cnpjFmt(e && e.cnpj),
     municipio: str(e && e.municipio), uf: str(e && e.uf), segmento: str(e && e.segmento),
     regimeTributario: str(e && e.regimeTributario),
-    titulo: tituloOp(op, e), tese: str(op.tese), etapa: str(op.etapa), etapaNome: et ? et.nome : str(op.etapa),
+    titulo: tituloOp(op, e), tese: produtosOp(ix, op).map((p) => p.nome).join(' + '), produtos: produtosOp(ix, op).map((p) => p.nome),
+    participantesTexto: participantes(op).map((p) => `${nomeParceiro(ix, p.pid)} (${p.papel})`).join('; '),
+    etapa: str(op.etapa), etapaNome: et ? et.nome : str(op.etapa),
     parceiroId: str(op.parceiroId), parceiro: nomeParceiro(ix, op.parceiroId),
     creditoEstimado: num(op.creditoEstimado), honorarioPct: num(op.honorarioPct),
     honorarioEstimado: num(op.honorarioEstimado), valorMensal: num(op.valorMensal),
@@ -492,10 +513,22 @@ export function relatorioMensal(store, filtro = {}) {
     .map(([motivo, quantidade]) => ({ motivo, quantidade, pct: pct1(quantidade, perdidos.length) }))
     .sort((a, b) => b.quantidade - a.quantidade || ordemMotivo(a.motivo) - ordemMotivo(b.motivo));
 
+  // Por produto: contratos fechados no mês e pipeline aberto, somando os produtos de cada oportunidade
+  const mapaProd = new Map();
+  const linhaProd = (pr) => { if (!mapaProd.has(pr.teseId)) mapaProd.set(pr.teseId, { teseId: pr.teseId, nome: pr.nome, fechados: 0, honorarioFechado: 0, mensalFechado: 0,
+    creditoFechado: 0, pipelineAbertas: 0, pipelineHonorario: 0, pipelineCredito: 0, perdidos: 0 }); return mapaProd.get(pr.teseId); };
+  for (const o of fechados) for (const pr of produtosOp(ix, o)) { const r = linhaProd(pr); r.fechados++; r.honorarioFechado += pr.honorario; r.mensalFechado += pr.mensal; r.creditoFechado += pr.credito; }
+  for (const o of abertas) for (const pr of produtosOp(ix, o)) { const r = linhaProd(pr); r.pipelineAbertas++; r.pipelineHonorario += pr.honorario; r.pipelineCredito += pr.credito; }
+  for (const o of perdidos) for (const pr of produtosOp(ix, o)) linhaProd(pr).perdidos++;
+  const porProduto = [...mapaProd.values()].map((r) => ({ ...r, honorarioFechado: round2(r.honorarioFechado), mensalFechado: round2(r.mensalFechado),
+    creditoFechado: round2(r.creditoFechado), pipelineHonorario: round2(r.pipelineHonorario), pipelineCredito: round2(r.pipelineCredito) }))
+    .sort((a, b) => b.honorarioFechado - a.honorarioFechado || b.pipelineHonorario - a.pipelineHonorario || cmpTxt(a.nome, b.nome));
+
   return {
     periodo,
     filtro: { executivo, parceiroId },
     totais,
+    porProduto,
     porExecutivo,
     porParceiro,
     porEtapa,
@@ -697,7 +730,8 @@ export const COLUNAS = Object.freeze({
   oportunidades: [
     T('executivo', 'Executivo'), T('executivoEmail', 'E-mail do executivo'), T('empresa', 'Empresa'), T('cnpj', 'CNPJ'),
     T('municipio', 'Município'), T('uf', 'UF'),
-    T('segmento', 'Segmento'), T('regimeTributario', 'Regime tributário'), T('titulo', 'Título'), T('tese', 'Tese'),
+    T('segmento', 'Segmento'), T('regimeTributario', 'Regime tributário'), T('titulo', 'Título'), T('tese', 'Produtos'),
+    T('participantesTexto', 'Participantes'),
     T('etapaNome', 'Etapa'), T('parceiro', 'Parceiro'), T('creditoEstimado', 'Crédito estimado (R$)', 'moeda'),
     T('honorarioPct', 'Honorário (%)', 'pct'), T('honorarioEstimado', 'Honorário estimado (R$)', 'moeda'),
     T('valorMensal', 'Valor mensal (R$)', 'moeda'), T('comissaoParceiroPct', 'Comissão parceiro (%)', 'pct'),
@@ -732,6 +766,11 @@ export const COLUNAS = Object.freeze({
     T('comissaoPrevista', 'Comissão estimada total (R$)', 'moeda'),
     T('comissaoMensalPrevista', 'Comissão mensal prevista (R$)', 'moeda'),
     T('pipelineAbertas', 'Oportunidades abertas', 'numero'), T('pipelinePonderado', 'Pipeline ponderado (R$)', 'moeda'),
+  ],
+  porProduto: [
+    T('nome', 'Produto'), T('fechados', 'Contratos fechados', 'numero'), T('creditoFechado', 'Crédito fechado (R$)', 'moeda'),
+    T('honorarioFechado', 'Honorário fechado (R$)', 'moeda'), T('mensalFechado', 'Mensal fechado (R$)', 'moeda'),
+    T('pipelineAbertas', 'Em aberto', 'numero'), T('pipelineHonorario', 'Honorário em aberto (R$)', 'moeda'), T('perdidos', 'Perdidos', 'numero'),
   ],
   porEtapa: [
     T('nome', 'Etapa'), T('quantidade', 'Quantidade', 'numero'), T('credito', 'Crédito estimado (R$)', 'moeda'),
