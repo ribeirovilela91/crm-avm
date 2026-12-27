@@ -23,6 +23,8 @@
 //                consultarPendentes({ limite }) preenche em sequência as empresas com cnpjStatus "pendente".
 // Listas:        municipiosDaLista(listaId) · buscarNaLista(listaId, filtros, {pagina, porPagina}) ·
 //                indicadoresListaServidor(listaId) · reativarDaLista(listaId, cnpjs). carregarMunicipio continua igual.
+//                buscarProspect(termo) · obterProspect(cnpj, listaId): busca do cadastro, para todos os papéis (máx. 20).
+//                lerCsvLista(texto) · metaDaLista(csv, {dataBase}) · importarLista(meta, linhas, {...}): importação pelo gestor.
 // Outros:        ressincronizar() relê tudo do servidor (também automático a cada 5 min, ao voltar a conexão e
 //                quando a aba volta a ficar visível).
 // Simplest UI: após entrar() / sair() / redefinirSenha() pode-se só chamar location.reload(); data.js também
@@ -891,7 +893,7 @@ const RE_REDE = /failed to fetch|networkerror|network request failed|load failed
 const TEXTO_MOTIVO = {
   ganho_so_gestor: 'Só o gestor pode reabrir ou excluir um contrato fechado (Ganho).',
   transferir_so_gestor: 'Só o gestor pode transferir empresas.',
-  listas_so_gestor: 'Só o gestor distribui ou reativa empresas das listas.',
+  listas_so_gestor: 'Só o gestor distribui, reativa ou importa listas.',
   conflito_so_gestor: 'Este CNPJ já está em outra carteira. Só o gestor decide conflito de CNPJ: avise o gestor.',
   comissao_so_gestor: 'Só o gestor altera % de comissão ou de honorário.',
   motivo_obrigatorio: 'Informe o motivo.',
@@ -1682,8 +1684,10 @@ export async function consultarCnpj(cnpj, { empresaId = null } = {}) {
     if (item && item.cnpj === d && podeEditar() && podeCarteira(item._carteira)) {
       const base = normEmpresa(item);
       const mesclado = { ...base };
+      // a consulta pública às vezes vem sem o regime: não troca um regime conhecido (ex.: o da lista) por "Desconhecido"
+      const semRegime = res.regimeTributario === 'Desconhecido' && base.regimeTributario && base.regimeTributario !== 'Desconhecido';
       for (const k of CAMPOS_LOTE) {
-        if (!(k in res)) continue;
+        if (!(k in res) || (semRegime && (k === 'regimeTributario' || k === 'anoRegime'))) continue;
         const v = res[k];
         const vazio = v === '' || v === null || (Array.isArray(v) && !v.length);
         if (vazio && !['cnpjErro', 'anoRegime', 'anoEcf'].includes(k) && base[k] !== '' && base[k] !== null) continue; // não apaga dado bom
@@ -2593,6 +2597,144 @@ export async function reativarDaLista(listaId, cnpjs) {
   if (_listaAberta === listaId) carregarStatusLista(listaId).catch(() => {});
   return Number(n) || 0;
 }
+// ------------------------------------------------------------ busca de prospect (cadastro de empresa; todos os papéis)
+const RE_BUSCA_CURTA = 3;
+// Dá para buscar? 3+ letras em alguma palavra, ou 4+ dígitos (CNPJ parcial, com ou sem pontuação).
+export function termoBuscavel(termo) {
+  const t = String(termo || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return /[a-z]/i.test(t) ? t.split(/[^a-z0-9]+/i).some((p) => p.length >= RE_BUSCA_CURTA) : normalizarCnpj(t).length >= 4;
+}
+const conflitoDe = (d) => (d && d.conflito ? { conflito: true, mesmaCarteira: d.mesmaCarteira === true, uid: d.uid || null, empresaId: d.empresaId || null,
+  executivo: d.executivo || (d.uid ? nomeExecutivo(d.uid) : '') } : { conflito: false, mesmaCarteira: false, uid: null, empresaId: null, executivo: '' });
+// -> { itens:[{cnpj, razaoSocial, nomeFantasia, municipio, uf, regimeTributario, matrizFilial, listaId, descartada, conflito}], mais, curto }
+export async function buscarProspect(termo, { limite = 20 } = {}) {
+  if (!_sb || !_me) throw new ErroCRM('sem_permissao', 'Sem acesso aos dados.');
+  if (!termoBuscavel(termo)) return { itens: [], mais: false, curto: true };
+  const d = await rpc('buscar_prospect', { p_termo: str(termo, 80), p_limite: limite }, { escrita: false });
+  return { itens: (d?.itens || []).map((x) => ({ ...x, conflito: conflitoDe(x.conflito) })), mais: d?.mais === true, curto: d?.curto === true };
+}
+// Ficha de uma empresa da lista (com CNAE, porte, contato, ano do regime e o nome da lista) ou null.
+export async function obterProspect(cnpj, listaId = null) {
+  if (!_sb || !_me) throw new ErroCRM('sem_permissao', 'Sem acesso aos dados.');
+  const c = normalizarCnpj(cnpj);
+  if (!validarCnpj(c)) return null;
+  const d = await rpc('obter_prospect', { p_cnpj: c, p_lista: listaId }, { escrita: false });
+  return d ? { ...d, conflito: conflitoDe(d.conflito) } : null;
+}
+
+// ------------------------------------------------------------ importar lista pela tela (só gestor)
+export function podeImportarLista() { return !!(_me && _me.isOwner); }
+// Pura: lê o CSV do caderno (";" ou ",", com/sem BOM, campos entre aspas). -> { linhas, lidas, invalidas, repetidas, ufs, municipio, regimes, ano, faltam }
+export function lerCsvLista(texto) {
+  const t = String(texto || '').replace(/^\ufeff/, '');
+  const fim1 = t.indexOf('\n'), cab1 = fim1 < 0 ? t : t.slice(0, fim1);
+  const sep = cab1.includes(';') ? ';' : ',';
+  let i = 0;
+  const n = t.length;
+  function registro() {   // próximo registro -> [campos] | null
+    if (i >= n) return null;
+    const out = [];
+    for (;;) {
+      let v = '';
+      if (t[i] === '"') {
+        i++;
+        for (;;) {
+          const j = t.indexOf('"', i);
+          if (j < 0) { v += t.slice(i); i = n; break; }
+          v += t.slice(i, j); i = j + 1;
+          if (t[i] === '"') { v += '"'; i++; } else break;
+        }
+        while (i < n && t[i] !== sep && t[i] !== '\n') i++;
+      } else {
+        let j = i;
+        while (j < n && t[j] !== sep && t[j] !== '\n') j++;
+        v = t.slice(i, j); i = j;
+        if (v.endsWith('\r')) v = v.slice(0, -1);
+      }
+      out.push(v.trim());
+      if (t[i] === sep) { i++; continue; }
+      i++;
+      return out;
+    }
+  }
+  const cab = (registro() || []).map((c) => c.toLowerCase());
+  const pos = COLUNAS_LISTA.map((c) => cab.indexOf(c.toLowerCase()));
+  const faltam = ['cnpj', 'razaoSocial', 'municipio', 'uf', 'regimeTributario'].filter((c) => pos[COLUNAS_LISTA.indexOf(c)] < 0);
+  const vazio = { linhas: [], lidas: 0, invalidas: 0, repetidas: 0, ufs: [], municipio: '', regimes: [], ano: null, faltam };
+  if (faltam.length) return vazio;
+  const linhas = [], vistos = new Set(), ufs = new Set(), muns = new Set(), regs = new Set();
+  let lidas = 0, invalidas = 0, repetidas = 0, ano = null, reg;
+  while ((reg = registro())) {
+    if (reg.length === 1 && !reg[0]) continue;
+    lidas++;
+    const o = {};
+    COLUNAS_LISTA.forEach((c, k) => { o[c] = pos[k] >= 0 ? (reg[pos[k]] || '') : ''; });
+    o.cnpj = normalizarCnpj(o.cnpj);
+    if (o.cnpj.length < 14 && o.cnpj.length >= 11) o.cnpj = o.cnpj.padStart(14, '0');   // Excel come os zeros da frente
+    if (!validarCnpj(o.cnpj)) { invalidas++; continue; }
+    if (vistos.has(o.cnpj)) { repetidas++; continue; }
+    vistos.add(o.cnpj);
+    if (o.uf) ufs.add(o.uf.toUpperCase());
+    muns.add(o.municipio.toUpperCase());
+    if (o.regimeTributario) regs.add(o.regimeTributario);
+    const a = Number(o.anoRegime); if (a > 1990 && a < 2100 && (!ano || a > ano)) ano = a;
+    linhas.push(o);
+  }
+  return { linhas, lidas, invalidas, repetidas, ufs: [...ufs].sort(), municipio: muns.size === 1 ? [...muns][0] : '', regimes: REGIMES.filter((x) => regs.has(x)), ano, faltam: [] };
+}
+// Pura: identificação da lista. Mesmo id que o caderno do Colab usava (go-rp, rio_verde_go-rp): reimportar atualiza a mesma lista.
+export function metaDaLista(csv, { dataBase = '' } = {}) {
+  const semAc = (x) => String(x).normalize('NFKD').replace(/[^\x00-\x7f]/g, '');
+  const ufs = csv.ufs.join('-'), regs = ['Lucro Real', 'Lucro Presumido', 'Lucro Arbitrado', 'Simples Nacional', 'Imune/Isenta'].filter((x) => csv.regimes.includes(x));
+  const sigla = regs.map((x) => x.toLowerCase().replace('lucro ', '')[0]).join('') || 'x';
+  const alvo = (csv.municipio ? csv.municipio + '_' : '') + (ufs || 'br');
+  return { id: semAc(alvo).toLowerCase().replace(/\s+/g, '_').replace(/[^a-z0-9_.-]/g, '').slice(0, 50) + '-' + sigla,
+    nome: ((csv.municipio ? csv.municipio + ' – ' : '') + (csv.ufs.join(', ') || 'Brasil') + (regs.length ? ' – ' + regs.join(' e ') : '')).slice(0, 120),
+    uf: csv.ufs.join(','), municipio: csv.municipio, regimes: csv.regimes, data_base: dataBase || null, ano_regime: csv.ano };
+}
+// Confere a soma ANTES de gravar. itens = [{id, total}] -> { cabe, bancoMb, previstoMb, limiteMb, novas, maxNovas }
+export async function espacoParaListas(itens) {
+  if (!podeImportarLista()) throw new ErroCRM('sem_permissao', TEXTO_MOTIVO.listas_so_gestor, { motivo: 'listas_so_gestor' });
+  const d = await rpc('espaco_listas', {}, { escrita: false });
+  const novas = (itens || []).reduce((s, x) => s + Math.max(0, x.total - (Number(d.listas?.[x.id]) || 0)), 0);
+  const previstoMb = d.bancoMb + Math.round(novas * d.bytesPorEmpresa / 1048576);
+  return { cabe: !novas || previstoMb <= d.limiteMb, bancoMb: d.bancoMb, previstoMb, limiteMb: d.limiteMb, novas, maxNovas: Math.max(0, Math.floor((d.limiteMb - d.bancoMb) * 1048576 / d.bytesPorEmpresa)) };
+}
+const LOTE_IMPORTACAO = 500;
+// Envia em lotes; reenviar é seguro (não duplica). inicio = quantas linhas já foram (retomar). sinal.parar = true interrompe entre lotes.
+// -> { enviadas, gravadas, iguais, invalidas, bancoMb, parada, total? }. Erro: ErroCRM com extra.enviadas (de onde retomar).
+export async function importarLista(meta, linhas, { inicio = 0, onProgresso = null, sinal = null, esperas = [2000, 5000, 10000, 20000, 30000] } = {}) {
+  if (!_sb || !_me) throw new ErroCRM('sem_permissao', 'Sem acesso aos dados.');
+  if (!podeImportarLista()) throw new ErroCRM('sem_permissao', TEXTO_MOTIVO.listas_so_gestor, { motivo: 'listas_so_gestor' });
+  if (!linhas || !linhas.length) throw new ErroCRM('validacao', 'O arquivo não tem empresas válidas.', { campos: {} });
+  const r = { enviadas: Math.max(0, Math.min(inicio, linhas.length)), gravadas: 0, iguais: 0, invalidas: 0, bancoMb: null, parada: false };
+  const avisar = (extra = {}) => { if (typeof onProgresso === 'function') { try { onProgresso({ ...r, total: linhas.length, ...extra }); } catch (e) { /* UI */ } } };
+  const comRetentativa = async (fn) => {
+    for (let t = 0; ; t++) {
+      try { return await fn(); } catch (e) {
+        if (!['offline', 'desconhecido', 'limite'].includes(e.code) || t >= esperas.length || sinal?.parar) { e.extra = { ...(e.extra || {}), enviadas: r.enviadas }; throw e; }
+        avisar({ tentando: t + 1 });
+        await new Promise((ok) => setTimeout(ok, esperas[t]));
+      }
+    }
+  };
+  let primeiro = true;
+  while (r.enviadas < linhas.length) {
+    if (sinal?.parar) { r.parada = true; return r; }
+    const parte = linhas.slice(r.enviadas, r.enviadas + LOTE_IMPORTACAO);
+    const d = await comRetentativa(() => rpc('importar_lista_lote', { p_meta: primeiro ? { ...meta, total: linhas.length } : meta, p_linhas: parte }));
+    primeiro = false;
+    r.enviadas += parte.length;
+    r.gravadas += Number(d?.gravadas) || 0; r.iguais += Number(d?.iguais) || 0; r.invalidas += Number(d?.invalidas) || 0; r.bancoMb = d?.bancoMb ?? r.bancoMb;
+    avisar();
+  }
+  const f = await comRetentativa(() => rpc('recalcular_lista', { p_lista: meta.id }));
+  try { await recarregarTabela('listas'); } catch (e) { /* realtime traz */ }
+  _cacheMunicipio.clear();
+  if (_estado.estado === 'offline' && globalThis.navigator?.onLine !== false) ressincronizar().catch(() => {});
+  return { ...r, total: Number(f?.total) || 0 };
+}
+
 // Pura: indicadores da lista cruzando empresas com origemListaId (mesma da Fase 1).
 export function indicadoresLista(store, listaId) {
   const st = store || {};

@@ -172,7 +172,7 @@ export const pilha = [];
 export function abrirModal({ titulo, corpo, rodape = [], tamanho = '', form = null, onFechar = null }) {
   const h2 = el('h2', { id: 'mt' + (pilha.length + 1) }, titulo);
   const m = { form, onFechar, fechar: null, root: null };
-  const fechar = () => { const i = pilha.indexOf(m); if (i >= 0) pilha.splice(i, 1); m.root.remove(); onFechar?.(); };
+  const fechar = () => { if (m.antesDeFechar && m.antesDeFechar() === false) return; const i = pilha.indexOf(m); if (i >= 0) pilha.splice(i, 1); m.root.remove(); m.onFechar?.(); };
   m.fechar = fechar;
   const box = el('div', { class: 'modal ' + tamanho, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': h2.id },
     el('header', null, h2, el('button', { type: 'button', class: 'ibtn', 'aria-label': 'Fechar', title: 'Fechar', onclick: fechar }, ico('x'))),

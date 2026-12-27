@@ -104,7 +104,7 @@ function mostrarErro(root, e) {
 const FALHOU = Symbol('falhou');
 async function gravar(botao, root, fn, permitir = null) {
   if (!(permitir ? (!S.demo && permitir()) : podeEscrever())) { setErros(root, {}, msgBloq()); if (S.demo) $('.geral', root)?.classList.add('demo'); return FALHOU; }
-  const txt = botao.textContent; botao.disabled = true; botao.textContent = 'Salvando…';
+  const txt = botao.textContent; botao.disabled = true; botao.textContent = txt === 'Importar' ? 'Importando…' : 'Salvando…';
   try { return await fn(); }
   catch (e) { mostrarErro(root, e); return FALHOU; }
   finally { botao.disabled = false; botao.textContent = txt; }
@@ -154,7 +154,7 @@ function campoEmpresa(valor, { req = true, onChange, listaInicial = null } = {})
     autocomplete: 'off', placeholder: lista.length ? 'Digite o nome, CNPJ ou cidade…' : 'Nenhuma empresa ainda', 'aria-label': 'Empresa' });
   row.querySelector('label').htmlFor = inp.id;
   const ul = el('div', { class: 'cb-lista', id: idLista, role: 'listbox', hidden: true });
-  let ativo = -1, itens = [];
+  let ativo = -1, itens = [], digitado = '';   // digitado: vai junto para "+ nova empresa"
   const rotAtual = () => { const o = selE.options[selE.selectedIndex]; return o && o.value ? o.textContent : ''; };
   const sinc = () => { inp.value = rotAtual(); inp.classList.toggle('tem', !!selE.value); };
   function abrir() {
@@ -167,15 +167,15 @@ function campoEmpresa(valor, { req = true, onChange, listaInicial = null } = {})
       return el('div', { class: 'cb-op' + (o.value === selE.value ? ' sel' : ''), role: 'option', 'aria-selected': String(o.value === selE.value), dataset: { i: String(i) },
         onmousedown: ev => { ev.preventDefault(); escolher(o.value); } },
         el('strong', null, e ? D.nomeEmpresa(e) : o.textContent), el('small', null, e ? [D.fmtCnpj(e.cnpj), [e.municipio, e.uf].filter(Boolean).join('/'), (gestor() && !exec()) ? nomeExec(e._carteira) : ''].filter(Boolean).join(' · ') : ''));
-    }) : [el('div', { class: 'cb-vazio' }, lista.length ? 'Nenhuma empresa encontrada.' : 'Nenhuma empresa ainda: use "+ nova empresa".')]));
+    }) : [el('div', { class: 'cb-vazio' }, lista.length ? 'Nenhuma empresa cadastrada com isso. Toque em "+ nova empresa" para procurar nas listas.' : 'Nenhuma empresa ainda: use "+ nova empresa".')]));
     ul.hidden = false; inp.setAttribute('aria-expanded', 'true'); marcar();
   }
   function fechar() { ul.hidden = true; inp.setAttribute('aria-expanded', 'false'); }
   function marcar() { $$('.cb-op', ul).forEach((x, i) => x.classList.toggle('at', i === ativo)); $$('.cb-op', ul)[ativo]?.scrollIntoView({ block: 'nearest' }); }
-  function escolher(v) { selE.value = v; selE.dispatchEvent(new Event('change', { bubbles: true })); fechar(); }
+  function escolher(v) { digitado = ''; selE.value = v; selE.dispatchEvent(new Event('change', { bubbles: true })); fechar(); }
   inp.addEventListener('focus', () => inp.select());
   inp.addEventListener('mousedown', () => { if (ul.hidden) setTimeout(abrir, 0); });
-  inp.addEventListener('input', () => { ativo = 0; abrir(); });
+  inp.addEventListener('input', () => { ativo = 0; digitado = inp.value.trim(); abrir(); });
   inp.addEventListener('blur', () => { fechar(); sinc(); });
   inp.addEventListener('keydown', ev => {
     if (ev.key === 'ArrowDown') { ev.preventDefault(); if (ul.hidden) abrir(); else { ativo = Math.min(itens.length - 1, ativo + 1); marcar(); } }
@@ -184,7 +184,7 @@ function campoEmpresa(valor, { req = true, onChange, listaInicial = null } = {})
     else if (ev.key === 'Escape') { if (!ul.hidden) { ev.preventDefault(); ev.stopPropagation(); fechar(); sinc(); } }
   });
   selE.addEventListener('change', () => { sinc(); row.querySelector('[data-err=empresaId]').textContent = ''; inp.removeAttribute('aria-invalid'); onChange?.(selE.value); });
-  const bNova = btn('+ nova empresa', () => formEmpresa(null, { carteira: exec() }, {
+  const bNova = btn('+ nova empresa', () => formEmpresa(null, { carteira: exec(), busca: digitado }, {
     aoSalvar: (idNovo, f) => {
       const e = empresa(idNovo);
       if (e && !lista.some(x => x._id === idNovo)) lista.push(e);
@@ -200,6 +200,85 @@ function campoEmpresa(valor, { req = true, onChange, listaInicial = null } = {})
   sinc();
   row.setLista = arr => { lista.splice(0, lista.length, ...arr); selE.replaceChildren(...opcoes(lista.map(e => [e._id, rotuloEmp(e)]), '', 'Selecione a empresa…')); sinc(); };
   return row;
+}
+// ───────────────────────── busca de prospect (listas da Receita) ─────────────────────────
+// Um campo só: CNPJ, razão social ou nome fantasia. Mostra até 20 empresas das listas + as que a pessoa já tem no CRM.
+// onEscolher(item) preenche o cadastro; onAbrir(empresaId, item) quando a empresa já existe e é visível; onSemLista(cnpj) para CNPJ completo fora das listas.
+function buscaProspect({ onEscolher, onAbrir, onSemLista, podeIniciar = () => true, inicial = '' }) {
+  const idL = fid('prospectLista');
+  const inp = el('input', { type: 'text', id: fid('buscaProspect'), class: 'cb-in', role: 'combobox', 'aria-expanded': 'false', 'aria-controls': idL, 'aria-autocomplete': 'list', autocomplete: 'off',
+    autocapitalize: 'off', spellcheck: false, enterkeyhint: 'search', maxlength: 80, 'aria-label': 'Buscar empresa por CNPJ, razão social ou nome fantasia', placeholder: 'CNPJ, razão social ou nome fantasia' });
+  const st = el('div', { class: 'dica', 'aria-live': 'polite' }), ul = el('div', { class: 'bp-lista', id: idL, role: 'listbox', 'aria-label': 'Empresas encontradas', hidden: true });
+  const DICA = 'Digite 3 letras do nome ou 4 números do CNPJ. Escolha a empresa e o cadastro vem preenchido.';
+  st.textContent = DICA;
+  let seq = 0, t = null, itens = [], ativo = -1, ultimo = '';
+  const limpar = () => { itens = []; ativo = -1; ul.hidden = true; ul.replaceChildren(); inp.setAttribute('aria-expanded', 'false'); inp.removeAttribute('aria-activedescendant'); };
+  const locais = q => {   // já cadastradas que a pessoa enxerga (inclusive as que não estão em lista)
+    const n = normBusca(q), d = digitos(q), porCnpj = !/[a-z]/i.test(n);
+    return ST().empresas.filter(e => porCnpj ? String(e.cnpj || '').startsWith(d) : n.split(/[^a-z0-9]+/).filter(Boolean).every(p => normBusca(e.razaoSocial + ' ' + e.nomeFantasia).includes(p))).slice(0, 5);
+  };
+  const marcar = () => { $$('.bp-op', ul).forEach((x, i) => { x.classList.toggle('at', i === ativo); x.setAttribute('aria-selected', String(i === ativo)); });
+    const a = $$('.bp-op', ul)[ativo]; if (a) { inp.setAttribute('aria-activedescendant', a.id); a.scrollIntoView({ block: 'nearest' }); } };
+  async function escolher(x) {
+    if (!x) return;
+    clearTimeout(t); const meu = ++seq;
+    if (x.conflito?.empresaId && empresa(x.conflito.empresaId)) { onAbrir(x.conflito.empresaId, x); return; }
+    st.textContent = 'Carregando os dados da empresa…';
+    try {
+      const d = await D.obterProspect(x.cnpj, x.listaId);
+      if (meu !== seq || !inp.isConnected) return;
+      limpar(); inp.value = ''; ultimo = '';
+      st.textContent = DICA;
+      if (d) onEscolher(d); else onSemLista(x.cnpj);
+    } catch (e) { if (meu === seq) st.textContent = msgErro(e); }
+  }
+  const op = (x, i) => {
+    const c = x.conflito || {}, nome = c.uid ? nomeExec(c.uid) : (c.executivo || '');
+    const minha = c.conflito && (c.uid ? c.uid === D.me()?.id : c.mesmaCarteira);
+    return el('div', { class: 'bp-op', id: idL + '-' + i, role: 'option', 'aria-selected': 'false', onclick: () => escolher(x) },
+      el('strong', null, x.razaoSocial || x.nomeFantasia || D.fmtCnpj(x.cnpj)),
+      x.nomeFantasia && x.razaoSocial ? el('span', { class: 'fan' }, x.nomeFantasia) : null,
+      el('small', { class: 'num' }, [D.fmtCnpj(x.cnpj), [x.municipio, x.uf].filter(Boolean).join('/'), x.regimeTributario ? D.rotuloRegime(x.regimeTributario) : '', /filial/i.test(x.matrizFilial || '') ? 'Filial' : ''].filter(Boolean).join(' · ')),
+      c.conflito || x.descartada ? el('span', { class: 'chips' }, c.conflito ? tag(minha ? 'Na sua carteira' : 'Com ' + (nome || 'outro executivo'), minha ? 'ok' : 'warn') : null, x.descartada ? tag('Descartada da lista', 'bad') : null) : null);
+  };
+  async function buscar(q, enter = false) {
+    const meu = ++seq, d = digitos(q), soNum = !/[a-zà-ú]/i.test(q);
+    ultimo = q;
+    st.textContent = 'Procurando…';
+    let r;
+    try { r = await D.buscarProspect(q); }
+    catch (e) {
+      if (meu !== seq || !inp.isConnected) return;
+      limpar(); st.textContent = e?.code === 'desconhecido' ? 'A busca nas listas não respondeu. Cadastre pelo CNPJ, logo abaixo.' : msgErro(e); ultimo = ''; return;
+    }
+    if (meu !== seq || !inp.isConnected) return;
+    const vistos = new Set(r.itens.map(x => x.cnpj));
+    itens = [...locais(q).filter(e => !vistos.has(e.cnpj)).map(e => ({ cnpj: e.cnpj, razaoSocial: e.razaoSocial, nomeFantasia: e.nomeFantasia, municipio: e.municipio, uf: e.uf, regimeTributario: e.regimeTributario,
+      conflito: { conflito: true, uid: e._carteira, empresaId: e._id } })), ...r.itens];
+    if (soNum && d.length === 14) {   // CNPJ completo: não precisa escolher
+      if (itens.length === 1 && !itens[0].conflito?.conflito && !itens[0].descartada) return escolher(itens[0]);
+      if (!itens.length) { limpar(); st.textContent = D.validarCnpj(d) ? 'CNPJ fora das listas: buscando na Receita.' : 'CNPJ inválido: confira os 14 dígitos.'; if (D.validarCnpj(d)) { inp.value = ''; ultimo = ''; onSemLista(d); } return; }
+    }
+    if (!itens.length) { limpar(); st.textContent = r.curto ? 'Digite mais um pouco (só "ltda", "me" etc. não basta).' : 'Nada encontrado nas listas. Cadastre pelo CNPJ, logo abaixo: os dados vêm da Receita.'; return; }
+    ativo = -1; ul.replaceChildren(...itens.map(op)); ul.hidden = false; inp.setAttribute('aria-expanded', 'true');
+    st.textContent = r.mais ? 'Muitas empresas com esse nome: digite mais para refinar.' : plural(itens.length, 'empresa encontrada', 'empresas encontradas') + '. Escolha uma para preencher o cadastro.';
+    if (enter && itens.length === 1) escolher(itens[0]);
+  }
+  function agendar(ms = 350) {
+    clearTimeout(t); const q = inp.value.trim();
+    if (q === ultimo) return;
+    if (!D.termoBuscavel(q)) { seq++; ultimo = ''; limpar(); st.textContent = DICA; return; }
+    t = setTimeout(() => buscar(q), ms);
+  }
+  inp.addEventListener('input', () => agendar());
+  inp.addEventListener('keydown', ev => {
+    if (ev.key === 'ArrowDown' && itens.length) { ev.preventDefault(); ativo = Math.min(itens.length - 1, ativo + 1); marcar(); }
+    else if (ev.key === 'ArrowUp' && itens.length) { ev.preventDefault(); ativo = Math.max(0, ativo - 1); marcar(); }
+    else if (ev.key === 'Enter') { ev.preventDefault(); clearTimeout(t); const q = inp.value.trim(); if (itens[ativo]) escolher(itens[ativo]); else if (itens.length === 1 && q === ultimo) escolher(itens[0]); else if (D.termoBuscavel(q)) buscar(q, true); }
+    else if (ev.key === 'Escape' && !ul.hidden) { ev.preventDefault(); ev.stopPropagation(); seq++; ultimo = ''; limpar(); st.textContent = DICA; }
+  });
+  if (inicial) setTimeout(() => { if (!inp.isConnected || !podeIniciar()) return; inp.value = inicial; agendar(0); }, 0);
+  return el('div', { class: 'bp' }, el('div', { class: 'cbox' }, el('span', { class: 'ico' }, ico('busca')), inp), st, ul);
 }
 // ───────────────────────── formulário: EMPRESA ─────────────────────────
 const catParc = p => (p && ['parceiro', 'subparceiro', 'indicador'].includes(p.categoria)) ? p.categoria : 'parceiro';
@@ -438,7 +517,38 @@ function formEmpresa(id = null, ctx = null, { aoSalvar = null } = {}) {
   }
   (v.contatos || []).forEach(addContato);
   renum();
+  // dados da lista escolhida na busca (CNAE, porte, ano do regime e origem vão junto ao salvar, se o CNPJ não mudar)
+  let origem = null;
+  const notaLista = el('div', { 'aria-live': 'polite' });
+  function mostrarOrigem() {
+    const o = origem && D.normalizarCnpj($('[data-k=cnpj]', gIdent).value) === origem.cnpj ? origem : null;
+    notaLista.replaceChildren(...(o ? [el('div', { class: 'aviso-neutro' }, ico('doc'), el('div', null, el('strong', null, 'Preenchido pela lista ' + o.listaNome + '. '),
+      [o.cnaeDescricao || (o.cnae ? 'CNAE ' + o.cnae : ''), o.porte ? 'Porte: ' + o.porte : '', o.regimeTributario ? D.rotuloRegime(o.regimeTributario) + (o.anoRegime ? ' (ano ' + o.anoRegime + ')' : '') : ''].filter(Boolean).join(' · ') + '. Confira e salve.')),
+    o.descartada ? el('div', { class: 'aviso-lista', role: 'status' }, 'Esta empresa foi descartada da lista antes. Dá para cadastrar assim mesmo.') : null].filter(Boolean) : []));
+  }
+  function usarProspect(d) {
+    origem = { cnpj: d.cnpj, listaId: d.listaId, listaNome: d.listaNome || '', cnae: d.cnae || '', cnaeDescricao: d.cnaeDescricao || '', porte: d.porte || '', matrizFilial: d.matrizFilial || '',
+      regimeTributario: D.REGIMES.includes(d.regimeTributario) ? d.regimeTributario : '', anoRegime: d.anoRegime || null, descartada: !!d.descartada };
+    const x = { cnpj: d.cnpj, razaoSocial: String(d.razaoSocial || '').slice(0, 150), nomeFantasia: String(d.nomeFantasia || '').slice(0, 150), regimeTributario: origem.regimeTributario,
+      municipio: String(d.municipio || '').slice(0, 80), uf: D.UFS.includes(d.uf) ? d.uf : '', telefone: d.telefone || '', email: d.email || '' };
+    const er = D.validarEmpresa(x).erros || {};
+    if (er.telefone) x.telefone = ''; if (er.email) x.email = '';   // contato torto na Receita não trava o cadastro
+    seqCons++; stC.textContent = '';
+    setRaw(iC.closest('form'), { ...x, cnpj: D.fmtCnpj(x.cnpj), telefone: x.telefone ? D.fmtTelefone(x.telefone) : '' });
+    limparErros(iC.closest('form')); mostrarOrigem(); checarCnpj();
+    const alvo = $('[data-k=_carteira]', gIdent); if (alvo && !alvo.value) alvo.focus(); else notaLista.scrollIntoView({ block: 'nearest' });
+  }
+  async function empresaJaExiste(idE, x) {
+    const ex = empresa(idE), emOutroForm = !!aoSalvar, minha = ex._carteira === D.me()?.id;
+    const ok = await confirmar('Empresa já cadastrada', `${D.nomeEmpresa(ex)} já está ${minha ? 'na sua carteira' : 'na carteira de ' + nomeExec(ex._carteira)}.`, { ok: emOutroForm ? 'Usar esta empresa' : 'Abrir a ficha', cancelar: 'Voltar' });
+    if (!ok) return;
+    const f = m.formEl; m.fechar();
+    if (emOutroForm) aoSalvar(idE, f); else abrirPainel('empresa', idE);
+  }
+  const busca = !e && !S.demo ? buscaProspect({ onEscolher: usarProspect, onAbrir: empresaJaExiste, inicial: ctx?.busca || '', podeIniciar: () => !iC.value,
+    onSemLista: c => { origem = null; setRaw(iC.closest('form'), { cnpj: D.fmtCnpj(c) }); mostrarOrigem(); checarCnpj(); preencherCnpj(false); iC.focus(); } }) : null;
   const corpo = el('div', null,
+    busca ? secao('Buscar nas listas', 'busca', busca, notaLista) : null,
     secao('Identificação', 'predio', gIdent),
     secao('Classificação e contato', 'pin', gClass),
     secao('Origem', 'aperto', gOrig),
@@ -446,11 +556,12 @@ function formEmpresa(id = null, ctx = null, { aoSalvar = null } = {}) {
     secao('Observações', 'doc', el('div', { class: 'grid' }, campo({ k: 'observacoes', l: 'Observações', t: 'textarea', max: 2000, full: true }, v.observacoes))));
   const m = modalForm({ titulo: e ? 'Editar empresa' : 'Nova empresa', kind: 'empresa', id, ctx, corpo, onSalvar: salvar, tamanho: 'md',
     aoSalvar: aoSalvar || (!e ? idN => { if (typeof idN === 'string') abrirPainel('empresa', idN); } : null) });
-  m.extraSnap = () => ({ nContatos: $$('.contato', contBox).length });
-  m.extraRestore = x => { while ($$('.contato', contBox).length < Math.min(maxC, x?.nContatos || 0)) addContato({}); };
+  m.extraSnap = () => ({ nContatos: $$('.contato', contBox).length, origem });
+  m.extraRestore = x => { if (x?.origem) { origem = x.origem; mostrarOrigem(); } while ($$('.contato', contBox).length < Math.min(maxC, x?.nContatos || 0)) addContato({}); };
   // máscara + checagem de CNPJ
   const iC = $('[data-k=cnpj]', gIdent), avC = $('[data-aviso=cnpj]', gIdent), erC = $('[data-err=cnpj]', gIdent);
   iC.addEventListener('input', () => { const p = iC.selectionStart, n0 = iC.value.length; iC.value = mascaraCnpj(iC.value); try { iC.setSelectionRange(p + iC.value.length - n0, p + iC.value.length - n0); } catch {} });
+  iC.addEventListener('input', () => { if (origem) mostrarOrigem(); });
   let seqCnpj = 0;
   async function checarCnpj() {
     const meu = ++seqCnpj;
@@ -513,6 +624,10 @@ function formEmpresa(id = null, ctx = null, { aoSalvar = null } = {}) {
       dataIndicacao: raw.dataIndicacao, observacoes: raw.observacoes.trim(),
       contatos: contatos.filter(c => c.nome || c.cargo || c.telefone || c.email),
     };
+    if (origem && origem.cnpj === dados.cnpj) {
+      Object.assign(dados, { origemListaId: origem.listaId, origemListaNome: origem.listaNome, cnae: origem.cnae, cnaeDescricao: origem.cnaeDescricao, porte: origem.porte, matrizFilial: origem.matrizFilial });
+      if (dados.regimeTributario && dados.regimeTributario === origem.regimeTributario) dados.anoRegime = origem.anoRegime;
+    }
     const val = D.validarEmpresa({ ...(e || {}), ...dados });
     if (!val.ok) { setErros(form, val.erros, 'Confira os campos destacados.'); return false; }
     const opt = { carteira: (!e && gestor()) ? (raw._carteira || null) : null, ignorarConflito: false };
@@ -1723,9 +1838,9 @@ function cartaoOp(o, prox) {
       alerts.length ? el('span', { class: 'alertas', title: alerts.map(a => a[1]).join(' · '), 'aria-label': alerts.map(a => a[1]).join(', ') }, alerts.slice(0, 2).map(a => el('span', { class: 'dot ' + a[0] }))) : null,
       el('button', { type: 'button', class: 't', onclick: () => abrirPainel('oportunidade', o._id) }, nomeEmp(o.empresaId)),
       el('button', { type: 'button', class: 'ibtn mais', 'aria-label': 'Ações', 'aria-haspopup': 'menu', title: 'Ações', onclick: ev => { ev.stopPropagation(); menuCartao(ev.currentTarget, o, prox); } }, ico('dots'))),
-    sub ? el('div', { class: 'l' }, sub) : null,
+    sub ? el('div', { class: 'l', title: sub }, sub) : null,
     el('div', { class: 'vals' }, el('span', { class: 'vl' }, o.etapa === 'ganho' ? 'Honorário' : 'Hon.'), el('b', { title: 'Honorário estimado: ' + brl(o.honorarioEstimado) }, curto(o.honorarioEstimado)), o.valorMensal ? el('span', { title: brl(o.valorMensal) + ' por mês' }, '+ ' + curto(o.valorMensal) + '/mês') : null),
-    o.creditoEstimado ? el('div', { class: 'cred', title: 'Crédito estimado: ' + brl(o.creditoEstimado) }, 'Crédito ' + curto(o.creditoEstimado) + (o.honorarioPct && itensDe(o).length <= 1 ? ' · ' + pct(o.honorarioPct) : (itensDe(o).length > 1 ? ' · ' + itensDe(o).length + ' produtos' : ''))) : null,
+    o.creditoEstimado ? el('div', { class: 'cred', title: 'Crédito estimado: ' + brl(o.creditoEstimado) + (itensDe(o).length > 1 ? ' · ' + itensDe(o).length + ' produtos: ' + nomesProdutos(o) : o.honorarioPct ? ' · honorário de ' + pct(o.honorarioPct) : '') }, 'Crédito ' + curto(o.creditoEstimado) + (o.honorarioPct && itensDe(o).length <= 1 ? ' · ' + pct(o.honorarioPct) : (itensDe(o).length > 1 ? ' · ' + itensDe(o).length + ' produtos' : ''))) : null,
     el('div', { class: 'rod' },
       chipsParticipantes(o, true),
       quando),
@@ -2471,16 +2586,111 @@ async function exportarLista() {
   const txt = '\ufeff' + [cols.map(c => c[1]).join(';'), ...linhas.map(l => cols.map(([k]) => q(k === 'cnpj' ? D.fmtCnpj(l.cnpj) : k === 'exec' ? (l.carteira ? nomeExec(l.carteira) : '') : l[k])).join(';'))].join('\r\n');
   exportarCSV(`crm-avm-lista-${f.lista}${f.municipio ? '-' + f.municipio.toLowerCase().replace(/\s+/g, '-') : ''}.csv`, txt);
 }
+// ───────────────────────── importar lista (CSV) — só gestor ─────────────────────────
+// Lê os CSVs no navegador e envia em lotes. Se cair, é só escolher os mesmos arquivos: continua de onde parou (e reenviar não duplica).
+const CHAVE_IMP = 'cks4-importacao';
+const impLer = () => { try { return JSON.parse(localStorage.getItem(CHAVE_IMP)) || {}; } catch { return {}; } };
+const impGravar = (id, v) => { try { const o = impLer(); if (v) o[id] = v; else delete o[id]; localStorage.setItem(CHAVE_IMP, JSON.stringify(o)); } catch { /* sem localStorage: recomeça do zero, sem duplicar */ } };
+function formImportarLista() {
+  novoForm();
+  const hoje = D.hojeISO(), arqs = [], sinal = { parar: false };
+  let enviando = false, lendo = 0;
+  const inp = el('input', { type: 'file', accept: '.csv,text/csv', multiple: true, id: fid('arquivos'), 'data-k-arq': '1', onchange: () => ler([...inp.files]) });
+  const quadro = el('div', { class: 'imp-lista full', 'aria-live': 'polite' });
+  const barra = el('progress', { max: 100, value: 0, 'aria-label': 'Andamento da importação' }), txt = el('div', { class: 'num', role: 'status' });
+  const bParar = btn('Parar', () => { sinal.parar = true; bParar.disabled = true; txt.textContent = 'Parando…'; }, 'sm');
+  const andamento = el('div', { class: 'imp-and full', hidden: true }, barra, txt, el('div', { class: 'dica' }, 'Só termina quando aparecer “Importação concluída”. Não feche esta tela e não deixe o computador dormir. Se fechar, abra neste mesmo computador e navegador, escolha os mesmos arquivos e clique em Importar: continua de onde parou, sem duplicar.'), bParar);
+  const fBase = campo({ k: 'base', l: 'Mês da base da Receita', req: true, max: 7, ph: 'AAAA-MM', dica: 'Aparece no passo 3 do caderno do Colab ("Mês mais recente").' }, hoje.slice(0, 7));
+  $('input', fBase).type = 'month';
+  const corpo = el('div', { class: 'grid' },
+    el('div', { class: 'fld full' }, el('label', { for: inp.id }, 'Arquivos CSV gerados pelo caderno *'), inp,
+      el('div', { class: 'dica' }, 'Um arquivo por estado (Lista_GO_….csv). Pode escolher vários de uma vez. Faça pelo computador, não pelo celular.'), el('div', { class: 'err', 'data-err': 'arquivos' })),
+    quadro, fBase, andamento);
+  let esp = null;   // espaço no banco, conferido antes de gravar
+  const conferir = async () => { const boas = arqs.filter(a => a.csv && !a.erro && !a.feito); esp = boas.length ? await D.espacoParaListas(boas.map(a => ({ id: a.meta.id, total: a.csv.total }))) : null; return esp; };
+  const msgNaoCabe = e => `Não cabe: o banco está com ${n0(e.bancoMb)} MB e iria para cerca de ${n0(e.previstoMb)} MB (limite seguro: ${n0(e.limiteMb)} MB dos 500 MB do plano grátis). Cabem mais ${n0(e.maxNovas)} empresas: escolha menos estados ou gere as listas só com matrizes.`;
+  function pintar() {
+    const boas = arqs.filter(a => a.csv && !a.erro), tot = boas.reduce((s, a) => s + a.csv.total, 0);
+    quadro.replaceChildren(...arqs.map(a => el('div', { class: 'imp-arq' + (a.erro ? ' ruim' : '') }, el('strong', null, a.erro ? a.file.name : a.meta.nome),
+      el('small', null, a.erro || [plural(a.csv.total, 'empresa', 'empresas').replace(String(a.csv.total), n0(a.csv.total)), a.csv.invalidas ? n0(a.csv.invalidas) + ' com CNPJ inválido (ignoradas)' : '', a.csv.repetidas ? n0(a.csv.repetidas) + ' repetidas' : '',
+        a.feito ? 'importada' : a.retomar ? 'continua de ' + n0(a.retomar) : a.existe ? 'atualiza a lista que já existe' : 'lista nova'].filter(Boolean).join(' · ')))),
+      ...(boas.length ? [el('div', { class: esp && !esp.cabe ? 'err' : 'dica' }, `Total: ${n0(tot)} empresas. ` + (!esp ? '' : esp.cabe ? `O banco vai de ${n0(esp.bancoMb)} para cerca de ${n0(esp.previstoMb)} MB (limite seguro: ${n0(esp.limiteMb)} MB).` : msgNaoCabe(esp)))] : []), ...(lendo ? [el('div', { class: 'dica' }, 'Lendo os arquivos…')] : []));
+  }
+  async function ler(files) {
+    if (enviando) return;
+    const meu = ++lendo; arqs.length = 0; esp = null; $('[data-err=arquivos]', corpo).textContent = ''; pintar();
+    for (const file of files) {
+      const a = { file }; let csv = null;
+      try { csv = D.lerCsvLista(await file.text()); } catch { a.erro = 'Não consegui ler este arquivo.'; }
+      if (meu !== lendo) return;
+      if (csv) {
+        if (csv.faltam.length) a.erro = 'Não é uma lista de empresas (use os arquivos que começam com "Lista_").';
+        else if (!csv.linhas.length) a.erro = 'Nenhuma empresa com CNPJ válido.';
+        else {
+          a.meta = D.metaDaLista(csv); a.csv = { total: csv.linhas.length, invalidas: csv.invalidas, repetidas: csv.repetidas };
+          if (arqs.some(b => b.meta?.id === a.meta.id)) a.erro = 'Mesma lista de outro arquivo escolhido (' + a.meta.nome + ').';
+          a.existe = (D.STORE.listas || []).some(l => l._id === a.meta.id);
+          const g = a.existe && impLer()[a.meta.id]; if (g && g.nome === file.name && g.tam === file.size && g.mod === file.lastModified && g.feitas < a.csv.total) a.retomar = g.feitas;
+        }
+      }
+      arqs.push(a); pintar();
+    }
+    try { await conferir(); } catch { esp = null; }   // confere de novo ao importar
+    if (meu !== lendo) return;
+    lendo = 0; pintar();
+  }
+  const sair = ev => { ev.preventDefault(); ev.returnValue = ''; };
+  const m = modalForm({ titulo: 'Importar lista (CSV)', kind: 'importarLista', corpo, rotulo: 'Importar', permitir: () => D.podeImportarLista(),
+    aoSalvar: r => { aviso('Importação concluída', r.texto); if (S.rota === 'listas' || location.hash.startsWith('#listas')) abrirListaUi(r.id); },
+    onSalvar: async form => {
+      const boas = arqs.filter(a => a.csv && !a.erro), base = String(lerRaw(corpo).base || '').trim();
+      if (lendo || !boas.length) { setErros(form, { arquivos: lendo ? 'Espere terminar de ler os arquivos.' : 'Escolha pelo menos um arquivo de lista.' }, lendo ? 'Ainda lendo os arquivos.' : 'Escolha os arquivos.'); return false; }
+      if (!/^20\d{2}-(0[1-9]|1[0-2])$/.test(base) || base > hoje.slice(0, 7)) { setErros(form, { base: 'Informe o mês da base (ano e mês, até o mês atual).' }, 'Confira o mês da base.'); return false; }
+      const e2 = await conferir(); pintar();
+      if (e2 && !e2.cabe) { setErros(form, { arquivos: 'Nada foi gravado.' }, msgNaoCabe(e2)); return false; }
+      enviando = true; sinal.parar = false; bParar.disabled = false; inp.disabled = true; andamento.hidden = false; window.addEventListener('beforeunload', sair);
+      const partes = [];
+      try {
+        for (const a of boas) {
+          if (a.feito) continue;
+          const csv = D.lerCsvLista(await a.file.text());
+          const marca = { nome: a.file.name, tam: a.file.size, mod: a.file.lastModified }, t0 = Date.now(), ini = a.retomar || 0;
+          const passo = p => {
+            const q = Math.floor(p.enviadas / p.total * 100), falta = p.enviadas > ini ? (Date.now() - t0) / (p.enviadas - ini) * (p.total - p.enviadas) / 1000 : 0;
+            barra.value = q; a.retomar = p.enviadas; impGravar(a.meta.id, { ...marca, feitas: p.enviadas });
+            txt.textContent = `Arquivo ${boas.indexOf(a) + 1} de ${boas.length} · ${a.meta.nome}: ${n0(p.enviadas)} de ${n0(p.total)} (${q}%)` + (p.tentando ? ' · sem resposta, tentando de novo…' : falta > 90 ? ` · faltam cerca de ${Math.ceil(falta / 60)} min neste arquivo` : falta > 5 ? ' · falta pouco' : '');
+          };
+          passo({ enviadas: ini, total: csv.linhas.length });
+          const r = await D.importarLista({ ...D.metaDaLista(csv, { dataBase: base + '-01' }) }, csv.linhas, { inicio: ini, sinal, onProgresso: passo });
+          if (r.parada) { setErros(form, {}, `Importação parada em ${n0(r.enviadas)} de ${n0(csv.linhas.length)}. Clique em "Importar" para continuar daí.`); pintar(); return false; }
+          impGravar(a.meta.id, null); a.feito = true; a.retomar = 0; a.existe = true; partes.push(`${a.meta.nome}: ${n0(r.total)} empresas`); pintar();
+          a.bancoMb = r.bancoMb;
+        }
+        const u = boas[boas.length - 1];
+        return { id: u.meta.id, texto: partes.join('. ') + `. O banco está com cerca de ${n0(u.bancoMb || 0)} MB de 500 MB. A equipe já pode procurar essas empresas ao cadastrar.` };
+      } catch (err) { pintar(); err.message = msgErro(err) + (/(offline|desconhecido|limite)/.test(err.code || '') ? ' Clique em "Importar" para continuar de onde parou.' : ''); throw err; }
+      finally { enviando = false; inp.disabled = false; andamento.hidden = true; window.removeEventListener('beforeunload', sair); }
+    } });
+  let perguntando = false;
+  m.antesDeFechar = () => {   // X, Cancelar ou Esc no meio do envio: pergunta antes de parar
+    if (!enviando) return true;
+    if (!perguntando) { perguntando = true; confirmar('Parar a importação?', 'A importação ainda não terminou. O que já foi enviado fica gravado, e você pode continuar depois.', { ok: 'Parar', perigo: true, cancelar: 'Continuar importando' }).then(sim => { perguntando = false; if (sim && enviando) bParar.click(); }); }
+    return false;
+  };
+  m.onFechar = () => { sinal.parar = true; };
+  return m;
+}
 function telaListas() {
   const f = S.lis, listas = [...(D.STORE.listas || [])].sort((a, b) => String(a.nome).localeCompare(String(b.nome), 'pt-BR'));
   if (f.lista && !listas.some(l => l._id === f.lista)) f.lista = '';
   if (!f.lista && listas.length === 1 && !f.auto) { f.auto = true; setTimeout(() => abrirListaUi(listas[0]._id), 0); }
   const meta = listas.find(l => l._id === f.lista) || null;
+  const podeImp = !S.demo && podeEscrever() && D.podeImportarLista();
   const head = el('div', { class: 'phead' }, el('div', { class: 'tt' }, el('h1', null, 'Listas de prospecção'),
     el('div', { class: 'sub' }, meta ? `${meta.nome} · ${n0(meta.total)} empresas${meta.dataBase ? ' · base da Receita de ' + D.fmtData(meta.dataBase) : ''}` : 'Empresas da Receita (dados abertos) por estado, para distribuir aos executivos.')),
-    f.lista ? el('div', { class: 'acts' }, btn('Exportar CSV', exportarLista, '', { icone: 'down' })) : null);
+    podeImp || f.lista ? el('div', { class: 'acts' }, podeImp ? btn('Importar lista (CSV)', formImportarLista, '', { icone: 'mais' }) : null, f.lista ? btn('Exportar CSV', exportarLista, '', { icone: 'down' }) : null) : null);
   if (!listas.length) return el('div', null, head, el('div', { class: 'card' }, vazioBonito(vz('Nenhuma lista importada ainda', 'listas'),
-    'As listas são geradas no Colab (prospeccao_receita.py) e importadas com importar_listas_supabase.py — veja IMPORTAR.md.', { icone: 'doc', neutro: true })));
+    podeImp ? 'Rode o caderno do Colab, baixe os arquivos "Lista_…csv" e envie por aqui.' : 'O gestor importa as listas por estado.', { icone: 'doc', neutro: true, acoes: podeImp ? [btn('Importar lista (CSV)', formImportarLista, 'pri')] : [] })));
   const fsel = (id, rot, op, val, k, vazio = rot) => el('select', { id, class: 'fsel' + (val ? ' on' : ''), 'aria-label': rot, onchange: ev => { f[k] = ev.target.value; f.pagina = 0; f.sel = new Set(); buscarListaUi(); } }, opcoes(op, val, vazio));
   const muns = f.muns || [];
   const regs = meta?.regimes?.length ? meta.regimes : D.REGIMES;
