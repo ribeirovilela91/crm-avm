@@ -681,3 +681,15 @@ body.auth-on main{padding:0;max-width:none;margin:0}
 .imp-arq.ruim small{color:var(--bad)}
 .imp-and{display:flex;flex-direction:column;gap:6px;align-items:flex-start}
 .imp-and progress{width:100%;height:10px;accent-color:var(--pri)}
+/* ───────── uma barra de rolagem por vez: a da tela que está por cima ───────── */
+html:has(#modais>.overlay),html:has(.painel:not([hidden])){overflow:hidden;scrollbar-gutter:stable}
+html:has(#modais>.overlay){background:light-dark(#93979a,#0e1519)}   /* o vão da barra da página acompanha o escurecido */
+.overlay{overflow:hidden}
+.modal{max-height:90vh;max-height:90dvh;overflow:hidden}
+.modal>header,.modal>footer{flex:none}
+.modal>.corpo{flex:0 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.modal>.corpo:has(.cb-lista:not([hidden])){min-height:min(400px,60vh)}
+.painel{overscroll-behavior:contain;scrollbar-gutter:stable}
+body:has(#modais>.overlay) .painel,.overlay:not(:last-child) .modal>.corpo{overflow:hidden}
+.modal>.corpo,.painel,.menu,.cb-lista,.bp-lista,.gbusca .gres{scrollbar-width:thin;scrollbar-color:var(--mut2) transparent}
+@media (max-width:760px){.modal,.modal.sm,.modal.lg,.modal.md{height:100%;max-height:none}.modal>.corpo{flex:1 1 auto}}
