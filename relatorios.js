@@ -567,14 +567,14 @@ function ordenarVisitas(arr, soHora = false) {
   return arr.sort((a, b) => (soHora ? 0 : cmpRaw(a.data, b.data)) || cmpRaw(a.hora, b.hora) || re.get(a.empresa) - re.get(b.empresa));
 }
 // Os 5 números do Início (mesmas regras do painelHoje; P pode vir pronto). "Em negociação" = todas as oportunidades abertas do funil.
-export function painelMacro(store, hoje, { executivo = null, P = null } = {}) {
+export function painelMacro(store, hoje, { executivo = null, P = null, extras = [] } = {}) {
   const h = hoje && RE_DIA.test(hoje) ? hoje : hojeLocal(), fim = somarDias(h, 6), mes = h.slice(0, 7);
   const ex = (x) => !executivo || x._carteira === executivo;
   const soma = (ls, k) => round2(ls.reduce((s, o) => s + (Number(o[k]) || 0), 0));
   const ops = (store.oportunidades || []).filter(ex);
   const abertas = ops.filter(aberta), fechados = ops.filter((o) => o.etapa === 'ganho' && str(o.dataFechamento).slice(0, 7) === mes);
   const vis = (store.visitas || []).filter((v) => ex(v) && v.status === 'Agendada' && str(v.data) >= h && str(v.data) <= fim);
-  const tar = (store.delegacoes || []).filter((t) => ex(t) && t.status === 'aberta');
+  const tar = [...(store.delegacoes || []).filter(ex), ...extras].filter((t) => t.status === 'aberta');   // extras: tarefas administrativas do gestor
   const p = P || painelHoje(store, h, { executivo });
   return { negociacao: abertas.length, negociacaoValor: soma(abertas, 'honorarioEstimado'), fechados: fechados.length, fechadosValor: soma(fechados, 'honorarioEstimado'), fechadosMensal: soma(fechados, 'valorMensal'),
     visitas: vis.length, visitasHoje: vis.filter((v) => v.data === h).length, visitasAte: fim,

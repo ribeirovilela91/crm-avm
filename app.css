@@ -737,3 +737,16 @@ button.gl-t{cursor:pointer}button.gl-t:hover strong{color:var(--pri);text-decora
   .toast{bottom:calc(84px + env(safe-area-inset-bottom));width:max-content;max-width:calc(100vw - 32px);text-align:center}
 }
 @media (min-width:1181px){.ini .stack+.stack .pend .item{flex-wrap:wrap}.ini .stack+.stack .pend .item .main{flex:1 1 100%}}
+/* ── ganhar / perder / reabrir ── */
+.btn.ganhar{color:var(--ok);border-color:var(--ok)}.btn.ganhar:hover{background:var(--ok-soft)}
+.btn.perder{color:var(--bad)}.btn.perder:hover{background:var(--bad-soft)}
+.btn.travado{opacity:.5;cursor:not-allowed}
+.cartao .gp{display:flex;gap:6px;align-items:center;flex-wrap:wrap;border-top:1px solid var(--line2);padding-top:8px}
+.cartao .gp:empty{display:none}
+.cartao .gp .btn{font-size:12px;min-height:28px;padding:2px 8px;gap:4px}
+.cartao .gp .btn svg.i{width:13px;height:13px}
+.cartao .gp .av{position:static;margin-left:auto;box-shadow:none;opacity:1}
+.grupo-corpo.no-form{margin:12px 0 0}
+.abas-tar{margin-bottom:14px;border-bottom:1px solid var(--line)}
+@media (max-width:760px){.cartao .gp .btn{min-height:44px;padding:4px 10px;font-size:13px}.app{align-content:start}}
+@media (min-width:761px){.cartao .gp{flex-wrap:nowrap}.cartao .gp .ganhar svg.i,.cartao .gp .perder svg.i{display:none}}

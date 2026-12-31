@@ -250,5 +250,12 @@ export function gerarDemo({ meId = 'demo-me', isOwner = true, meNome = '', hoje 
     store.carteiras = store.carteiras.filter(c => c._id === meId);
     delete nomes['demo-x1']; delete nomes['demo-x2'];
   }
+  // grupo econômico: duas empresas de CNPJ diferentes da mesma carteira
+  const posto = store.empresas.find(e => e.nomeFantasia === 'Posto Estrela do Cerrado') || store.empresas[0];
+  const par = posto && store.empresas.find(e => e._id !== posto._id && e._carteira === posto._carteira && e.cnpj.slice(0, 8) !== posto.cnpj.slice(0, 8) && !(ipe && e.cnpj.slice(0, 8) === ipe.cnpj.slice(0, 8)));
+  store.grupos = par ? [{ _id: 'dg1', nome: 'Grupo do Cerrado' }] : [];
+  store.grupoEmpresas = par ? [posto, par].map(e => ({ empresaId: e._id, grupoId: 'dg1' })) : [];
+  store.tarefasGestor = isOwner ? [{ _id: 'tg1', titulo: 'Conferir o contrato do novo parceiro', descricao: '', prazo: hoje, prioridade: 'alta', cliente: 'Escritório Central', empresaId: null, status: 'aberta', concluidaEm: '', criadoEm: iso(hoje) },
+    { _id: 'tg2', titulo: 'Organizar os documentos do escritório', descricao: '', prazo: '', prioridade: 'normal', cliente: '', empresaId: null, status: 'aberta', concluidaEm: '', criadoEm: iso(hoje) }] : [];
   return { store, nomes, lista };
 }

@@ -698,7 +698,8 @@ function urlSite() {
 }
 
 // ============================================================ estado do módulo
-export const STORE = { empresas: [], oportunidades: [], visitas: [], parceiros: [], carteiras: [], delegacoes: [], listas: [], listaStatus: [], usuarios: [], alteracoes: [], teses: [] };
+export const STORE = { empresas: [], oportunidades: [], visitas: [], parceiros: [], carteiras: [], delegacoes: [], listas: [], listaStatus: [], usuarios: [], alteracoes: [], teses: [],
+  grupos: [], grupoEmpresas: [], tarefasGestor: [] };
 
 let _sb = null, _me = null, _sessao = null, _perfil = null, _recuperacao = false;
 let _estado = { estado: 'carregando', lento: false, mensagem: '', motivo: '' };
@@ -885,7 +886,7 @@ function limparTudo() {
   for (const k of Object.keys(STORE)) STORE[k] = [];
   _cacheMunicipio.clear();
   _listaAberta = null;
-  agendarChange(['empresas', 'oportunidades', 'visitas', 'parceiros', 'carteiras', 'delegacoes', 'listas', 'listaStatus', 'usuarios', 'alteracoes', 'teses']);
+  agendarChange(['empresas', 'oportunidades', 'visitas', 'parceiros', 'carteiras', 'delegacoes', 'listas', 'listaStatus', 'usuarios', 'alteracoes', 'teses', 'grupos', 'tarefasGestor']);
 }
 
 // ------------------------------------------------------------ erros do banco/Auth
@@ -1415,6 +1416,8 @@ async function carregarTudo(ger) {
     setEstado('pronto', { mensagem: '' });
     armarResync();
     carregarAlteracoes().catch(() => {});
+    carregarGrupos().catch(() => {});
+    carregarTarefasGestor().catch(() => {});
   } catch (e) {
     _buffer = null;
     if (ger !== _geracao) return;
@@ -1450,6 +1453,7 @@ export async function ressincronizar() {
     if (_estado.estado === 'offline') setEstado('pronto', { mensagem: '' });
     else if (_estado.mensagem) setMensagem('');
   } catch (e) { traduzirErro(e); }
+  if (_me) { carregarGrupos().catch(() => {}); carregarTarefasGestor().catch(() => {}); }
 }
 async function pararAssinaturas() {
   for (const ch of [_canal, _canalLista, _canalPerfil]) if (ch) { try { await _sb.removeChannel(ch); } catch (e) { /* ok */ } }
@@ -2678,6 +2682,67 @@ export async function checarGrupoCnpj(cnpj, idIgnorar = null, { carteira = null 
   const d = await rpc('checar_grupo_cnpj', { p_cnpj: c, p_ignorar: idIgnorar, p_carteira: carteira || _me.id }, { escrita: false });
   return { ...vazio, ...(d || {}) };
 }
+
+// ------------------------------------------------------------ grupo econômico (empresas de CNPJ diferentes do mesmo dono)
+// STORE.grupos = [{_id, nome}] e STORE.grupoEmpresas = [{empresaId, grupoId}], só das empresas que a pessoa vê. Fora do realtime
+// (o aviso de exclusão iria para todos): recarrega depois de cada ação e na ressincronização. Sem a migração B, ficam vazios.
+export async function carregarGrupos() {
+  const ger = _geracao;
+  let g, e;
+  try { [g, e] = await Promise.all([selecionarTudo('grupos'), selecionarTudo('grupo_empresas', null, 'empresa_id')]); } catch (err) { if (ehErroRede(err)) return; g = []; e = []; }
+  if (ger !== _geracao) return;
+  STORE.grupos = g.map((x) => ({ _id: x.id, nome: x.nome || '' }));
+  STORE.grupoEmpresas = e.map((x) => ({ empresaId: x.empresa_id, grupoId: x.grupo_id }));
+  agendarChange('grupos');
+}
+// Cria ou edita: { id|null, nome, entram:[empresaId], saem:[empresaId] } -> { id, executivos:[nomes, só aviso] }
+export async function salvarGrupo({ id = null, nome, entram = [], saem = [] }) {
+  guardaDados();
+  if (!str(nome)) throw new ErroCRM('validacao', 'Dê um nome ao grupo.', { campos: { nome: 'Dê um nome ao grupo.' } });
+  try {
+    const d = await rpc('salvar_grupo', { p_id: id, p_nome: str(nome, 80), p_empresas: entram });
+    for (const x of saem) await rpc('tirar_do_grupo', { p_empresa: x });
+    return { id: d?.id, executivos: d?.executivos || [] };
+  } finally { await carregarGrupos(); }
+}
+export async function tirarDoGrupo(empresaId) { guardaDados(); const n = await rpc('tirar_do_grupo', { p_empresa: empresaId }); await carregarGrupos(); return Number(n) || 0; }
+export async function desfazerGrupo(id) { guardaDados(); await rpc('desfazer_grupo', { p_grupo: id }); await carregarGrupos(); return id; }
+export async function outrosDoGrupo(id) { const d = await rpc('outros_do_grupo', { p_grupo: id }, { escrita: false }); return { n: Number(d?.n) || 0, executivos: d?.executivos || [] }; }
+
+// ------------------------------------------------------------ tarefas administrativas (só o próprio gestor; tabela tarefas_gestor)
+export function podeTarefaGestor() { return !!(_me && _me.isOwner); }
+const deTarefaG = (r) => ({ _id: r.id, titulo: r.titulo || '', descricao: r.descricao || '', prazo: r.prazo || '', prioridade: r.prioridade || 'normal', cliente: r.cliente || '', empresaId: r.empresa_id || null,
+  status: r.status || 'aberta', concluidaEm: r.concluida_em || '', criadoEm: r.criado_em || '' });
+export async function carregarTarefasGestor() {
+  if (!podeTarefaGestor()) return;
+  const ger = _geracao;
+  let t;
+  try { t = await selecionarTudo('tarefas_gestor'); } catch (err) { if (ehErroRede(err)) return; t = []; }
+  if (ger !== _geracao) return;
+  STORE.tarefasGestor = t.map(deTarefaG); agendarChange('tarefasGestor');
+}
+export function validarTarefaGestor(t) {
+  const erros = {};
+  if (!str(t?.titulo)) erros.titulo = 'Escreva a tarefa.'; else if (str(t.titulo).length > 120) erros.titulo = 'No máximo 120 letras.';
+  if (t?.prazo && !diaValido(t.prazo)) erros.prazo = 'Data inválida.';
+  return { ok: !Object.keys(erros).length, erros };
+}
+async function gravarTarefaG(montar) {
+  guardaDados();
+  if (!podeTarefaGestor()) throw new ErroCRM('sem_permissao', 'Tarefas administrativas são só do gestor.');
+  let q; try { q = await montar(_sb.from('tarefas_gestor')); } catch (e) { throw traduzirErro(e, { escrita: true }); }
+  if (falhou(q)) throw traduzirErro(q.error, { escrita: true });
+  await carregarTarefasGestor();
+  if (!(q.data || []).length) throw new ErroCRM('nao_encontrado', 'Tarefa não encontrada.');
+  return q.data[0].id;
+}
+export async function salvarTarefaGestor(dados, id = null) {
+  exigirValido(validarTarefaGestor(dados));
+  const l = { titulo: str(dados.titulo, 120), descricao: str(dados.descricao, 1000), prazo: dados.prazo || null, prioridade: dados.prioridade === 'alta' ? 'alta' : 'normal', cliente: dados.empresaId ? '' : str(dados.cliente, 120), empresa_id: dados.empresaId || null };
+  return gravarTarefaG((t) => (id ? t.update(l).eq('id', id).select() : t.insert({ id: novoId(), ...l }).select()));
+}
+export async function concluirTarefaGestor(id, feita = true) { return gravarTarefaG((t) => t.update({ status: feita ? 'concluida' : 'aberta', concluida_em: feita ? agoraISO() : null }).eq('id', id).select()); }
+export async function excluirTarefaGestor(id) { return gravarTarefaG((t) => t.delete().eq('id', id).select()); }
 
 // ------------------------------------------------------------ importar lista pela tela (só gestor)
 export function podeImportarLista() { return !!(_me && _me.isOwner); }
