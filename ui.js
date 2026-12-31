@@ -116,8 +116,19 @@ function modalForm({ titulo, kind, id = null, ctx = null, corpo, onSalvar, rotul
   const bSalvar = el('button', { type: 'submit', class: 'btn pri' + (permitir ? '' : ' w') }, rotulo);
   bSalvar.setAttribute('form', 'frm' + (pilha.length + 1));
   form.id = 'frm' + (pilha.length + 1);
-  const m = abrirModal({ titulo, corpo: form, tamanho, form: { kind, id, ctx }, rodape: [...extrasRodape, btn('Cancelar', () => m.fechar()), bSalvar] });
+  const m = abrirModal({ titulo, corpo: form, tamanho, form: { kind, id, ctx }, rodape: [el('div', { class: 'sem-net', role: 'status' }, ico('alerta'), 'Sem internet. Seus dados continuam aqui; salve quando voltar.'), ...extrasRodape, btn('Cancelar', () => m.pedirFechar()), bSalvar] });
   m.formEl = form;
+  // Esc, X ou Cancelar com algo preenchido pela pessoa: pergunta antes de jogar fora
+  let mexeu = false, inicial = null, perguntando = false;
+  const retrato = () => JSON.stringify([lerRaw(form), m.extraSnap?.() ?? null]);
+  const tocou = ev => { if (ev.isTrusted && !mexeu) mexeu = true; };
+  setTimeout(() => { inicial ??= retrato(); }, 0);
+  for (const t of ['input', 'change', 'click']) form.addEventListener(t, tocou, true);
+  m.antesDeDescartar = () => {
+    if (S.demo || m.antesDeFechar || !mexeu || inicial === null || retrato() === inicial) return true;
+    if (!perguntando) { perguntando = true; confirmar('Descartar o que você preencheu?', 'O que você digitou nesta tela ainda não foi salvo.', { ok: 'Descartar', perigo: true, cancelar: 'Continuar preenchendo' }).then(sim => { perguntando = false; if (sim) m.fechar(); }); }
+    return false;
+  };
   if (S.demo) { geral.textContent = MSG_DEMO; geral.classList.add('demo'); }
   form.addEventListener('submit', async ev => {
     ev.preventDefault();
@@ -634,9 +645,12 @@ function formEmpresa(id = null, ctx = null, { aoSalvar = null } = {}) {
     try { const d = await D.obterProspect(mz.cnpj, mz.listaId); if (!iC.isConnected) return; if (d) { usarProspect(d); return; } } catch { /* segue só com o CNPJ */ }
     setRaw(iC.closest('form'), { cnpj: D.fmtCnpj(mz.cnpj), razaoSocial: '', nomeFantasia: '' }); checarCnpj(); preencherCnpj(false);
   }
+  let grupoVisto = null;   // {chave, g}: sair e voltar ao campo não gasta outra consulta da cota
   async function checarGrupo(c, meu) {
+    const cart = e ? e._carteira : (gestor() ? ($('[data-k=_carteira]', gIdent)?.value || null) : null), chave = c + '|' + cart;
+    if (grupoVisto?.chave !== chave) grupoVisto = { chave, p: D.checarGrupoCnpj(c, id, { carteira: cart }) };
     let g;
-    try { g = await D.checarGrupoCnpj(c, id, { carteira: e ? e._carteira : (gestor() ? ($('[data-k=_carteira]', gIdent)?.value || null) : null) }); } catch { return; }
+    try { g = await grupoVisto.p; } catch { grupoVisto = null; return; }
     if (meu !== seqCnpj || D.normalizarCnpj(iC.value) !== c) return;
     const mz = g.matriz, minhaMz = mz && ST().empresas.find(x => x.cnpj === mz.cnpj);
     avG.replaceChildren(...[
@@ -713,6 +727,13 @@ function formEmpresa(id = null, ctx = null, { aoSalvar = null } = {}) {
       if (dados.regimeTributario && dados.regimeTributario === origem.regimeTributario) dados.anoRegime = origem.anoRegime;
     }
     const val = D.validarEmpresa({ ...(e || {}), ...dados });
+    const naBusca = !dados.cnpj && busca ? $('.cb-in', busca).value.trim() : '';
+    if (naBusca) {   // digitou na busca, mas nada foi escolhido: fala do que a pessoa digitou
+      const d = digitos(naBusca), soNum = !/[a-zà-ú]/i.test(naBusca), msg = !soNum ? `Você digitou “${naBusca}” em “Buscar nas listas”, mas não escolheu a empresa. Escolha uma da lista ou preencha o CNPJ aqui.`
+        : D.validarCnpj(d) ? `O CNPJ ${D.fmtCnpj(d)} ainda está em “Buscar nas listas”. Escolha a empresa na lista ou digite o CNPJ aqui.`
+        : `O número digitado em “Buscar nas listas” (${naBusca}) não é um CNPJ válido. Confira os 14 dígitos.`;
+      setErros(form, { cnpj: msg }, 'Confira o CNPJ.'); return false;
+    }
     if (!val.ok) { setErros(form, val.erros, 'Confira os campos destacados.'); return false; }
     const opt = { carteira: (!e && gestor()) ? (raw._carteira || null) : null, ignorarConflito: false };
     try { return await D.salvarEmpresa(dados, id, opt); }
@@ -1737,13 +1758,16 @@ function telaInicio() {
   // tarefas delegadas: executivo vê as dele (com Concluir); gestor/assistente vê as abertas da equipe
   const abertasT = tarefas().filter(t => t.status === 'aberta' && (!ex || t._carteira === ex)).sort((a, b) => (a.prazo || '').localeCompare(b.prazo || ''));
   const cTar = (abertasT.length || gestor()) ? card(gestor() ? 'Tarefas da equipe' : 'Tarefas delegadas', abertasT.length
-    ? el('div', { class: 'lista' }, abertasT.slice(0, gestor() ? 3 : 8).map(t => itemTarefa(t, { comExecutivo: gestor() && !ex })),
+    ? el('div', { class: 'lista' }, abertasT.slice(0, gestor() ? 3 : abertasT.length).map(t => itemTarefa(t, { comExecutivo: gestor() && !ex })),
       gestor() && abertasT.length > 3 ? el('div', { class: 'mais', style: { padding: '10px 20px' } }, el('a', { href: '#tarefas', class: 'link' }, `Ver todas (${abertasT.length})`)) : null)
     : vazioBonito('Nenhuma tarefa aberta', 'Delegue tarefas aos executivos; elas aparecem no Início deles.', { icone: 'check', neutro: true, acoes: verDelegar() ? [btn('Delegar tarefa', () => formTarefa(null, { carteira: ex || '' }), 'sm')] : [] }),
     { id: 'h-tar', flush: true, cnt: abertasT.length, extra: gestor() ? el('a', { href: '#tarefas', class: 'link' }, 'Abrir tarefas') : null }) : null;
-  const cPend = card(S.pendTipo === 'par' ? 'Negócios parados' : 'Pendências', pend.length ? el('div', { class: 'lista pend' }, vis.map(itemPend),
+  const verTodas = () => { S.pendTipo = ''; render(); };
+  const faixa = S.pendTipo ? el('div', { class: 'filtrado', role: 'status' }, ico('filtro'), el('span', null, 'Mostrando só ', el('strong', null, 'negócios parados'), todasP.length > pend.length ? `. Há mais ${plural(todasP.length - pend.length, 'pendência', 'pendências')}.` : '.'), btn('Ver todas', verTodas, 'sm')) : null;
+  const cPend = card(S.pendTipo ? 'Negócios parados' : 'Pendências', [faixa, pend.length ? el('div', { class: 'lista pend' }, vis.map(itemPend),
     pend.length > LIM ? el('div', { class: 'mais' }, btn(S.pendTodas ? 'Mostrar menos' : `Ver todas (${pend.length})`, () => { S.pendTodas = !S.pendTodas; render(); }, 'sm ghost')) : null)
-    : vazioBonito(vz('Tudo em dia', 'oportunidades', 'visitas'), 'Nenhuma visita sem resultado, follow-up vencido ou negócio parado.'), { id: 'h-pend', flush: true, cnt: pend.length, extra: S.pendTipo ? btn('Ver todas as pendências', () => { S.pendTipo = ''; render(); }, 'sm ghost') : null });
+    : S.pendTipo ? vazioBonito(vz('Nenhum negócio parado', 'oportunidades'), todasP.length ? 'Mas há outras pendências: toque em "Ver todas".' : null)
+    : vazioBonito(vz('Tudo em dia', 'oportunidades', 'visitas'), 'Nenhuma visita sem resultado, follow-up vencido ou negócio parado.')], { id: 'h-pend', flush: true, cnt: pend.length });
   // alterações feitas pela assistente na carteira de quem está logado (executivo dono / gestor na própria carteira)
   const cAlt = blocoAlteracoes();
   // conflitos (gestor)
@@ -1761,10 +1785,10 @@ function telaInicio() {
   const num5 = (k, rot, icone, valor, rodape, ir, ruim = false) => el('button', { type: 'button', class: 'kpi kbt', 'data-m': k, onclick: ir }, el('span', { class: 'l' }, el('span', { class: 'ico' }, ico(icone)), rot),
     el('b', { class: 'v' }, String(valor)), el('span', { class: 'd' + (ruim ? ' venc' : '') }, rodape));
   const macro = el('div', { class: 'kpis k5', 'aria-label': 'Resumo' },
-    num5('neg', 'Em negociação', 'funil', M.negociacao, curto(M.negociacaoValor) + ' em honorários', () => { location.hash = '#funil'; }),
+    num5('neg', 'Em andamento', 'funil', M.negociacao, curto(M.negociacaoValor) + ' em honorários', () => { location.hash = '#funil'; }),
     num5('fec', 'Fechados no mês', 'trofeu', M.fechados, curto(M.fechadosValor) + ' em honorários', () => { Object.assign(S.rel, { ano: Number(h.slice(0, 4)), mes: Number(h.slice(5, 7)) }); location.hash = '#relatorios'; }),
     num5('vis', 'Próximas visitas', 'cal', M.visitas, M.visitasHoje ? `em 7 dias · ${n0(M.visitasHoje)} hoje` : 'em 7 dias', () => { Object.assign(S.vis, { modo: 'lista', status: 'Agendada', de: h, ate: M.visitasAte }); location.hash = '#agenda'; }),
-    num5('tar', 'Tarefas abertas', 'check', M.tarefas, M.tarefasVencidas ? plural(M.tarefasVencidas, 'vencida', 'vencidas') : 'nenhuma vencida', () => { if (gestor()) { S.tar = { f: M.tarefasVencidas ? 'vencidas' : 'abertas' }; location.hash = '#tarefas'; } else irPara('h-tar'); }, !!M.tarefasVencidas),
+    num5('tar', 'Tarefas abertas', 'check', M.tarefas, M.tarefasVencidas ? plural(M.tarefasVencidas, 'vencida', 'vencidas') : 'nenhuma vencida', () => { if (gestor()) { S.tar = { f: 'abertas' }; location.hash = '#tarefas'; } else irPara('h-tar'); }, !!M.tarefasVencidas),
     num5('par', 'Negócios parados', 'relogio', M.parados, M.parados ? 'sem novidade há dias' : 'tudo andando', () => { S.pendTipo = 'par'; render(); irPara('h-pend'); }, !!M.parados));
   return el('div', null, head, macro,
     el('div', { class: 'grid2 ini' }, el('div', { class: 'stack' }, cAgenda, cTar), el('div', { class: 'stack' }, cPend, cAlt, cConf, cRank)));
@@ -2051,7 +2075,7 @@ function telaAgenda() {
       botoesCSV('visitas', () => R.gerarCSV(todos, R.COLUNAS.visitas), h.slice(0, 7))));
     const tot = ls.length; ls = ls.slice(0, 300);
     wrap.append(card(null, ls.length ? el('div', { class: 'lista' }, ls.map(l => itemVisita(l, { comData: true }))) : vazioBonito(vz('Nenhuma visita com estes filtros', 'visitas'), null, { icone: 'cal', neutro: true }), { flush: true }),
-      tot > 300 ? el('p', { class: 'vazio' }, `Mostrando 300 de ${tot}. Use o período.`) : null);
+      tot > 300 ? el('p', { class: 'vazio' }, `Mostrando 300 de ${tot}. Use o período.`) : '');
   }
   return wrap;
 }
@@ -2396,11 +2420,11 @@ function telaTarefas() {
   if (!gestor()) { location.hash = '#inicio'; return el('div'); }
   const F = S.tar || (S.tar = { f: 'abertas' });
   const todas = tarefas().filter(t => !ex || t._carteira === ex);
-  const filtro = { abertas: t => t.status === 'aberta' && !(t.prazo && t.prazo < h), vencidas: t => t.status === 'aberta' && t.prazo && t.prazo < h, concluidas: t => t.status === 'concluida', canceladas: t => t.status === 'cancelada' };
+  const filtro = { abertas: t => t.status === 'aberta', vencidas: t => t.status === 'aberta' && t.prazo && t.prazo < h, concluidas: t => t.status === 'concluida', canceladas: t => t.status === 'cancelada' };
   const cont = Object.fromEntries(Object.entries(filtro).map(([k, f]) => [k, todas.filter(f).length]));
   const lista = todas.filter(filtro[F.f]).sort((a, b) => (a.prazo || '').localeCompare(b.prazo || '') || (a.prioridade === 'alta' ? -1 : 1));
   const head = el('div', { class: 'phead' }, el('div', { class: 'tt' }, el('h1', null, 'Tarefas delegadas'),
-    el('div', { class: 'sub' }, `${plural(cont.abertas, 'aberta', 'abertas')} no prazo · ${plural(cont.vencidas, 'vencida', 'vencidas')}` + (ex ? ' · ' + nomeExec(ex) : ' · toda a equipe'))),
+    el('div', { class: 'sub' }, `${plural(cont.abertas, 'aberta', 'abertas')}, ${cont.vencidas ? 'sendo ' + plural(cont.vencidas, 'vencida', 'vencidas') : 'nenhuma vencida'}` + (ex ? ' · ' + nomeExec(ex) : ' · toda a equipe'))),
     el('div', { class: 'acts' }, verDelegar() ? btn('Delegar tarefa', () => formTarefa(null, { carteira: ex || '' }), 'pri', { icone: 'mais' }) : null));
   const seg = el('div', { class: 'tbar' }, el('div', { class: 'seg', role: 'group', 'aria-label': 'Situação', id: 'tar-f' },
     [['abertas', 'Abertas'], ['vencidas', 'Vencidas'], ['concluidas', 'Concluídas'], ['canceladas', 'Canceladas']].map(([k, l]) =>
@@ -2832,11 +2856,12 @@ function telaListas() {
     fsel('lis-st', 'Situação', Object.entries(ROT_STATUS_L), f.status, 'status', 'Todas'),
     (f.uf || f.municipio || f.regime || f.porte || f.texto || f.status !== 'livre') ? btn('Limpar', () => { if (todas) f.muns = null; Object.assign(f, { uf: '', municipio: '', regime: '', porte: '', texto: '', status: 'livre', pagina: 0, sel: new Set() }); buscarListaUi(); }, 'sm ghost') : null);
   const ind = f.ind;
-  const kp = ind ? el('div', { class: 'kpis' },
+  const pe = x => x ? el('span', { class: 'd' }, x) : '';   // no celular (faixa) o rodapé some
+  const kp = ind ? el('div', { class: 'kpis kfaixa' },
     kpiCard(todas ? 'Empresas nas listas' : 'Empresas na lista', 'doc', n0(ind.total), '', ''),
-    kpiCard('Distribuídas', 'users', n0(ind.distribuidas), '', ind.total ? pct(Math.round(ind.distribuidas / ind.total * 1000) / 10) + (todas ? ' do total' : ' da lista') : ''),
-    kpiCard('Viraram proposta', 'etapa', n0(ind.comProposta), '', ind.distribuidas ? pct(Math.round(ind.comProposta / ind.distribuidas * 1000) / 10) + ' das distribuídas' : ''),
-    kpiCard('Contratos', 'trofeu', n0(ind.contratos), '', ind.honorarioFechado ? brl(ind.honorarioFechado) + ' de honorário' : '')) : null;
+    kpiCard('Distribuídas', 'users', n0(ind.distribuidas), '', pe(ind.total ? pct(Math.round(ind.distribuidas / ind.total * 1000) / 10) + (todas ? ' do total' : ' da lista') : '')),
+    kpiCard('Viraram proposta', 'etapa', n0(ind.comProposta), '', pe(ind.distribuidas ? pct(Math.round(ind.comProposta / ind.distribuidas * 1000) / 10) + ' das distribuídas' : '')),
+    kpiCard('Contratos', 'trofeu', n0(ind.contratos), '', pe(ind.honorarioFechado ? brl(ind.honorarioFechado) + ' de honorário' : ''))) : null;
   const res = f.res, itens = res?.itens || [];
   const podeDist = dono() && !S.demo && podeEscrever();
   const podeDesc = !S.demo && podeEscrever() && typeof D.podeDescartarLista === 'function' && D.podeDescartarLista();
@@ -2870,6 +2895,7 @@ function telaListas() {
     btn('Última', () => { f.pagina = Math.ceil(total / POR_PAG) - 1; buscarListaUi(); }, 'sm ghost so-pc', { disabled: ini + POR_PAG >= total })) : (total ? el('p', { class: 'contagem' }, plural(total, 'empresa', 'empresas')) : null);
   const corpo = f.erro ? el('div', { class: 'geral', role: 'alert' }, f.erro)
     : (!res && f.carregando) ? el('div', { class: 'load' }, el('div', { class: 'spin' }), el('p', null, 'Buscando…'))
+    : res?.curto ? el('div', { class: 'card' }, vazioBonito('Digite ao menos 3 letras do nome da empresa', 'Palavras comuns, como "ltda", "me" e "brasil", não contam. Também dá para buscar pelos números do CNPJ.', { icone: 'busca', neutro: true }))
     : !itens.length ? el('div', { class: 'card' }, vazioBonito('Nenhuma empresa com estes filtros', 'Troque o município, o regime ou a situação.', { icone: 'filtro', neutro: true }))
     : el('div', { class: 'tabela' + (f.carregando ? ' carregando' : '') },
       el('div', { class: 'thead cols-lis' + (podeSel ? ' sel' : '') }, podeSel ? el('span', null, '') : null, el('span', null, 'Empresa'), el('span', null, 'Cidade'), el('span', null, 'Regime'), el('span', { class: 'xm' }, 'Atividade'), el('span', { class: 'xm' }, 'Contato'), el('span', null, 'Situação')),
@@ -3081,7 +3107,7 @@ function montarCasca() {
   preencherIcones();
   $('#renBtn').append(ico('lapis')); $('#userBtn').append(ico('dotsv')); $('#menuBtn').append(ico('menu')); $('#buscaBtnM').append(ico('busca')); $('#sideClose').append(ico('x'));
   $('.ico-busca').append(ico('busca'));
-  addEventListener('hashchange', () => { const ant = S.rota; lerRota(); fecharSide(); if (ant !== S.rota) { fecharPainel(); fecharMenu(); scrollTo(0, 0); } render(); });
+  addEventListener('hashchange', () => { const ant = S.rota; lerRota(); fecharSide(); if (ant !== S.rota) { S.pendTipo = ''; S.pendTodas = false; fecharPainel(); fecharMenu(); scrollTo(0, 0); } render(); });
   $('#execSel').addEventListener('change', ev => { S.exec = ev.target.value || null; render(); });
   $('#novoBtn').addEventListener('click', menuNovo);
   $('#renBtn').addEventListener('click', () => formApelido(null, { uid: exec() }));
@@ -3094,7 +3120,7 @@ function montarCasca() {
     if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); abrirBusca(); return; }
     if (e.key !== 'Escape') return;
     if (menuEstaAberto()) { fecharMenu(); return; }
-    if (pilha.length) { pilha[pilha.length - 1].fechar(); return; }
+    if (pilha.length) { const m = pilha[pilha.length - 1]; (m.pedirFechar || m.fechar)(); return; }
     if (S.painel) { fecharPainel(); return; }
     fecharSide();
   });

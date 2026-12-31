@@ -174,8 +174,10 @@ export function abrirModal({ titulo, corpo, rodape = [], tamanho = '', form = nu
   const m = { form, onFechar, fechar: null, root: null };
   const fechar = () => { if (m.antesDeFechar && m.antesDeFechar() === false) return; const i = pilha.indexOf(m); if (i >= 0) pilha.splice(i, 1); m.root.remove(); m.onFechar?.(); };
   m.fechar = fechar;
+  // fechar pela mão da pessoa (X, Cancelar, Esc): o formulário pode perguntar antes (m.antesDeDescartar)
+  m.pedirFechar = () => { if (!m.antesDeDescartar || m.antesDeDescartar() !== false) fechar(); };
   const box = el('div', { class: 'modal ' + tamanho, role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': h2.id },
-    el('header', null, h2, el('button', { type: 'button', class: 'ibtn', 'aria-label': 'Fechar', title: 'Fechar', onclick: fechar }, ico('x'))),
+    el('header', null, h2, el('button', { type: 'button', class: 'ibtn', 'aria-label': 'Fechar', title: 'Fechar', onclick: () => m.pedirFechar() }, ico('x'))),
     el('div', { class: 'corpo' }, corpo),
     rodape.length ? el('footer', null, rodape) : null);
   m.root = el('div', { class: 'overlay', onmousedown: ev => { if (ev.target === m.root) m._baixo = true; }, onclick: ev => { if (ev.target === m.root && m._baixo && !m.form) fechar(); m._baixo = false; } }, box);
@@ -185,12 +187,16 @@ export function abrirModal({ titulo, corpo, rodape = [], tamanho = '', form = nu
   setTimeout(() => (box.querySelector('.corpo input:not([type=hidden]):not([type=checkbox]),.corpo select,.corpo textarea') || box.querySelector('footer button'))?.focus(), 0);
   return m;
 }
+// segundo toque rápido no mesmo lugar não confirma sem ler: o botão só vale depois de um instante
+export function travarUmPouco(b, ms = 1000) { b.disabled = true; b.classList.add('esperando'); setTimeout(() => { b.disabled = false; b.classList.remove('esperando'); }, ms); return b; }
 export function confirmar(titulo, texto, { ok = 'Confirmar', perigo = false, cancelar = 'Cancelar' } = {}) {
   return new Promise(res => {
     let feito = false;
     const fim = v => { if (feito) return; feito = true; m.fechar(); res(v); };
+    const bOk = btn(ok, () => fim(true), perigo ? 'perigo cheio' : 'pri');
+    if (perigo) travarUmPouco(bOk);
     const m = abrirModal({ titulo, tamanho: 'sm', corpo: el('p', null, texto),
-      rodape: [btn(cancelar, () => fim(false)), btn(ok, () => fim(true), perigo ? 'perigo cheio' : 'pri')],
+      rodape: [btn(cancelar, () => fim(false)), bOk],
       onFechar: () => { if (!feito) { feito = true; res(false); } } });
   });
 }

@@ -943,6 +943,7 @@ function traduzirErro(e, { escrita = false, acao = '' } = {}) {
   if (code === '429' || e?.status === 429 || /rate limit|too many requests/i.test(msg) || code === '53400' || code === '54000' || code === '53100') {
     return new ErroCRM('limite', 'Limite do servidor atingido. Aguarde um pouco e tente de novo.');
   }
+  if (code === '57014' && !escrita) return new ErroCRM('desconhecido', 'A consulta demorou demais. Escreva mais letras do nome ou use os filtros.');
   return new ErroCRM('desconhecido', 'Erro inesperado' + (msg ? ': ' + msg : '.'));
 }
 const falhou = (r) => r && r.error;
@@ -1520,13 +1521,7 @@ export async function init({ onChange, onStatus } = {}) {
       }
     }
   }
-  let session = null;
-  try { const r = await _sb.auth.getSession(); session = r?.data?.session || null; } catch (e) { session = null; }
-  if (!session) {
-    if (_estado.estado !== 'sem_login') setEstado('sem_login', { mensagem: _estado.mensagem || '', motivo: 'sem_login' });
-    return { me: null, carteiras: [] };
-  }
-  await iniciarSessao(session);
+  // antes de saber se há sessão: quem entra pela tela de login (sem recarregar) também precisa do aviso de internet
   const g = globalThis;
   if (typeof g.addEventListener === 'function') {
     try {
@@ -1541,6 +1536,13 @@ export async function init({ onChange, onStatus } = {}) {
       if (doc.visibilityState === 'visible' && Date.now() - ultimo > 60000) { ultimo = Date.now(); ressincronizar().catch(() => {}); }
     });
   }
+  let session = null;
+  try { const r = await _sb.auth.getSession(); session = r?.data?.session || null; } catch (e) { session = null; }
+  if (!session) {
+    if (_estado.estado !== 'sem_login') setEstado('sem_login', { mensagem: _estado.mensagem || '', motivo: 'sem_login' });
+    return { me: null, carteiras: [] };
+  }
+  await iniciarSessao(session);
   return { me: me(), carteiras: STORE.carteiras };
 }
 
@@ -2530,7 +2532,7 @@ export async function municipiosDaLista(listaId, uf = '') {
 }
 // Busca filtrada no servidor (estado inteiro sem baixar tudo).
 // filtros: { uf, municipio, regimes:[...], porte, cnae (prefixo), matrizFilial, texto (nome/CNPJ), status: 'livre'|'distribuida'|'descartada' }
-// -> { total, itens:[{...COLUNAS_LISTA, status, carteira}] }
+// -> { total, curto (texto genérico demais: nada foi procurado), itens:[{...COLUNAS_LISTA, status, carteira}] }
 export async function buscarNaLista(listaId, filtros = {}, { pagina = 0, porPagina = 50 } = {}) {
   exigirListas();
   const f = filtros || {};
@@ -2545,7 +2547,7 @@ export async function buscarNaLista(listaId, filtros = {}, { pagina = 0, porPagi
     p_matriz_filial: str(f.matrizFilial) || null, p_texto: str(f.texto) || null, p_status: str(f.status) || null,
     p_limite: lim, p_offset: off,
   }, { escrita: false });
-  return { total: Number(d?.total) || 0, itens: (d?.itens || []).map((r) => ({ ...itemDeLinhaLista(r), status: r.status || 'livre', carteira: r.carteira_id || null })) };
+  return { total: Number(d?.total) || 0, curto: !!d?.curto, itens: (d?.itens || []).map((r) => ({ ...itemDeLinhaLista(r), status: r.status || 'livre', carteira: r.carteira_id || null })) };
 }
 export async function indicadoresListaServidor(listaId) {
   exigirListas();

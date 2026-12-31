@@ -1124,24 +1124,32 @@ begin
   return n;
 end $$;
 
--- Municípios de uma lista com contagens (para a tela escolher o município sem baixar a lista)
+-- Municípios de uma lista com contagens (para a tela escolher o município sem baixar a lista). Situação: a de qualquer lista em que a empresa esteja.
 create or replace function public.municipios_lista(p_lista text)
 returns table (uf text, municipio text, total bigint, distribuidas bigint, descartadas bigint)
 language sql stable security invoker set search_path = '' as $$
+  with st as materialized (select distinct on (s.cnpj) s.cnpj, s.status from public.listas_status s order by s.cnpj, (s.status = 'distribuida') desc, (s.lista_id = p_lista) desc, s.em desc)
   select e.uf, e.municipio, count(*), count(*) filter (where s.status = 'distribuida'), count(*) filter (where s.status = 'descartada')
-  from public.listas_empresas e left join public.listas_status s on s.lista_id = e.lista_id and s.cnpj = e.cnpj
+  from public.listas_empresas e left join st s on s.cnpj = e.cnpj
   where e.lista_id = p_lista group by e.uf, e.municipio order by e.uf, e.municipio
 $$;
 
 -- Busca filtrada numa lista (estado inteiro sem baixar tudo no celular). p_status: livre | distribuida | descartada
+-- Situação: empresa que está em duas listas mostra a situação real, mesmo dada pela outra; aí o lista_id do item é o da outra (é lá que a ação vale).
 create or replace function public.buscar_lista(p_lista text, p_uf text default null, p_municipio text default null, p_regimes text[] default null,
   p_porte text default null, p_cnae text default null, p_matriz_filial text default null, p_texto text default null, p_status text default null,
   p_limite int default 50, p_offset int default 0) returns jsonb
 language plpgsql stable security invoker set search_path = '' as $$
-declare j jsonb; v_txt text; v_dig text := regexp_replace(coalesce(p_texto, ''), '\D', '', 'g');
+declare j jsonb; v_txt text; v_dig text := regexp_replace(coalesce(p_texto, ''), '\D', '', 'g'); v_out jsonb;
 begin
   if not crm_priv.ve_tudo() then perform crm_priv.erro('listas_so_gestor_assistente', 'Listas: só gestor e assistente.'); end if;
   v_txt := nullif(replace(replace(replace(trim(coalesce(p_texto, '')), '\', '\\'), '%', '\%'), '_', '\_'), '');
+  -- só as empresas DESTA lista cuja situação foi dada por outra lista (poucas): {cnpj: {status, carteira_id, lista_id}}; null = nenhuma
+  select jsonb_object_agg(o.cnpj, jsonb_build_object('lista_id', o.lista_id, 'status', o.status, 'carteira_id', o.carteira_id)) into v_out
+    from (select distinct on (s.cnpj) s.cnpj, s.lista_id, s.status, s.carteira_id from public.listas_status s
+          order by s.cnpj, (s.status = 'distribuida') desc, (s.lista_id = p_lista) desc, s.em desc) o
+    cross join lateral (select 1 from public.listas_empresas e where e.lista_id = p_lista and e.cnpj = o.cnpj limit 1) x
+    where o.lista_id <> p_lista;
   with base as (
     select e.*, s.status, s.carteira_id
     from public.listas_empresas e left join public.listas_status s on s.lista_id = e.lista_id and s.cnpj = e.cnpj
@@ -1154,9 +1162,10 @@ begin
       and (p_matriz_filial is null or e.matriz_filial = p_matriz_filial)
       and (v_txt is null or e.razao_social ilike '%' || v_txt || '%' or e.nome_fantasia ilike '%' || v_txt || '%'
            or (length(v_dig) >= 4 and e.cnpj like v_dig || '%'))
-      and (p_status is null or (p_status = 'livre' and s.status is null) or s.status = p_status))
+      and (p_status is null or (p_status = 'livre' and case when v_out is null then s.status is null else s.status is null and not v_out ? e.cnpj end)
+           or case when v_out is null then s.status else coalesce(v_out -> e.cnpj ->> 'status', s.status) end = p_status))
   select jsonb_build_object('total', (select count(*) from base),
-    'itens', coalesce((select jsonb_agg(to_jsonb(b) order by b.municipio, b.razao_social, b.cnpj)
+    'itens', coalesce((select jsonb_agg(to_jsonb(b) || coalesce(v_out -> b.cnpj, '{}'::jsonb) order by b.municipio, b.razao_social, b.cnpj)
                        from (select * from base order by municipio, razao_social, cnpj
                              limit least(greatest(coalesce(p_limite, 50), 1), 500) offset greatest(coalesce(p_offset, 0), 0)) b), '[]'::jsonb))
   into j;
@@ -1971,24 +1980,25 @@ begin
 end $$;
 
 -- -> {executivos: [nomes de quem já tem OUTRA empresa do grupo], filial, matriz: {...}|null, semCota}
+-- Conta na cota da busca (diz quem atende e qual é a matriz). Sem cota: volta sem os avisos, sem erro, e o cadastro segue normal.
 create or replace function public.checar_grupo_cnpj(p_cnpj text, p_ignorar text default null, p_carteira uuid default null) returns jsonb
 language plpgsql volatile security definer set search_path = '' as $$
-declare c text := regexp_replace(coalesce(p_cnpj, ''), '\D', '', 'g'); dest uuid; v_filial boolean; v_matriz jsonb; v_sem boolean := false; v_ex jsonb;
+declare c text := regexp_replace(coalesce(p_cnpj, ''), '\D', '', 'g'); dest uuid; v_filial boolean; v_matriz jsonb; v_ex jsonb;
 begin
   if not crm_priv.aprovado() then perform crm_priv.erro('sem_acesso', 'Sem acesso.'); end if;
   if not crm_priv.cnpj_valido(c) then return jsonb_build_object('executivos', '[]'::jsonb, 'filial', false, 'matriz', null, 'semCota', false); end if;
+  v_filial := substr(c, 9, 4) <> '0001';
+  begin perform crm_priv.contar_busca();
+  exception when raise_exception then return jsonb_build_object('executivos', '[]'::jsonb, 'filial', v_filial, 'matriz', null, 'semCota', true); end;
   dest := case when crm_priv.ve_tudo() then coalesce(p_carteira, auth.uid()) else auth.uid() end;
   select coalesce(jsonb_agg(distinct crm_priv.nome_carteira(x.carteira_id)), '[]'::jsonb) into v_ex from public.empresas x
     where x.cnpj >= left(c, 8) || '000000' and x.cnpj <= left(c, 8) || '999999' and x.cnpj <> c and x.carteira_id <> dest and x.id is distinct from p_ignorar;
-  v_filial := substr(c, 9, 4) <> '0001';
-  if v_filial then   -- a matriz é dado de lista: conta na cota; sem cota, o aviso do grupo continua valendo
-    begin perform crm_priv.contar_busca(); exception when raise_exception then v_sem := true; end;
-    if not v_sem then v_matriz := crm_priv.matriz_do_cnpj(c); end if;
-  end if;
-  return jsonb_build_object('executivos', v_ex, 'filial', v_filial, 'matriz', v_matriz, 'semCota', v_sem);
+  if v_filial then v_matriz := crm_priv.matriz_do_cnpj(c); end if;
+  return jsonb_build_object('executivos', v_ex, 'filial', v_filial, 'matriz', v_matriz, 'semCota', false);
 end $$;
 
 -- ----------------------------------------------------------------------------- CNPJ repetido entre listas (só as sobras)
+-- Os gatilhos entram um de cada vez (trava até o commit): em duas importações ao mesmo tempo, a segunda já enxerga o que a primeira gravou.
 create table if not exists crm_priv.listas_repetidas (lista_id text not null, cnpj text not null, primary key (cnpj, lista_id));
 revoke all on crm_priv.listas_repetidas from public, anon, authenticated;
 create or replace function crm_priv.recalcular_repetidas(p_cnpjs text[]) returns void
@@ -2004,6 +2014,7 @@ create or replace function crm_priv.tg_repetidas_ins() returns trigger
 language plpgsql security definer set search_path = '' as $$
 declare v text[];
 begin
+  perform pg_advisory_xact_lock(hashtext('crm_priv.listas_repetidas'));
   select array_agg(distinct n.cnpj) into v from novas n where exists (select 1 from public.listas_empresas e where e.cnpj = n.cnpj and e.lista_id <> n.lista_id);
   if v is not null then perform crm_priv.recalcular_repetidas(v); end if;
   return null;
@@ -2012,6 +2023,7 @@ create or replace function crm_priv.tg_repetidas_del() returns trigger
 language plpgsql security definer set search_path = '' as $$
 declare v text[];
 begin
+  perform pg_advisory_xact_lock(hashtext('crm_priv.listas_repetidas'));
   select array_agg(distinct r.cnpj) into v from crm_priv.listas_repetidas r join velhas o on o.cnpj = r.cnpj;
   if v is not null then perform crm_priv.recalcular_repetidas(v); end if;
   return null;
@@ -2028,11 +2040,12 @@ insert into crm_priv.listas_repetidas (lista_id, cnpj)
 -- ----------------------------------------------------------------------------- "Todas as listas"
 -- Mesmos filtros de buscar_lista, em todas as listas, sem repetir CNPJ. Situação: vale a de qualquer lista em que a empresa esteja.
 -- lista_id de cada item = a lista onde a ação deve ser feita (onde está a situação; senão, a da linha mostrada).
+-- Por nome: pelo menos uma palavra com 3+ letras; "ltda", "me", "brasil" etc. não contam (varreriam a base inteira) -> {total: 0, itens: [], curto: true}.
 create or replace function public.buscar_listas(p_uf text default null, p_municipio text default null, p_regimes text[] default null, p_porte text default null,
   p_texto text default null, p_status text default null, p_limite int default 50, p_offset int default 0) returns jsonb
 language plpgsql stable security definer set search_path = '' as $$
 declare v_w text := 'true'; v_de text; v_lim int := least(greatest(coalesce(p_limite, 50), 1), 500); v_off int := greatest(coalesce(p_offset, 0), 0);
-  v_total int; v_ord text; v_inv boolean; v_n int; w text; v_nb text := 'crm_priv.norm_busca(e.razao_social || '' '' || e.nome_fantasia)'; v_dig text; j jsonb;
+  v_total int; v_ord text; v_inv boolean; v_n int; w text; v_nb text := 'crm_priv.norm_busca(e.razao_social || '' '' || e.nome_fantasia)'; v_dig text; v_pal text[]; j jsonb;
   c_st text := 'st as materialized (select distinct on (s.cnpj) s.cnpj, s.lista_id, s.status, s.carteira_id from public.listas_status s order by s.cnpj, (s.status = ''distribuida'') desc, s.em desc)';
   c_itens text := 'select coalesce(jsonb_agg(to_jsonb(e) || jsonb_build_object(''lista_id'', coalesce(st.lista_id, e.lista_id), ''status'', st.status, ''carteira_id'', st.carteira_id)
       order by e.municipio collate "C", e.razao_social collate "C", e.cnpj collate "C"), ''[]''::jsonb)
@@ -2047,8 +2060,12 @@ begin
   if p_porte is not null then v_w := v_w || format(' and e.porte = %L', p_porte); end if;
   v_dig := regexp_replace(coalesce(p_texto, ''), '\D', '', 'g');
   if crm_priv.norm_busca(p_texto) ~ '[a-z]' then
-    foreach w in array regexp_split_to_array(crm_priv.norm_busca(left(p_texto, 80)), ' ') loop v_w := v_w || format(' and %s like %L', v_nb, '%' || w || '%'); end loop;
-  elsif v_dig <> '' then v_w := v_w || format(' and e.cnpj like %L', left(v_dig, 14) || '%'); end if;
+    v_pal := array(select x from regexp_split_to_table(crm_priv.norm_busca(left(p_texto, 80)), ' ') with ordinality t(x, n)
+      where x <> all (array['ltda','ltd','eireli','me','mei','epp','sa','s','a','o','e','de','da','do','das','dos','em','cia','brasil']) group by x order by min(n) limit 6);
+    if not exists (select 1 from unnest(v_pal) x where length(x) >= 3) then return '{"total": 0, "itens": [], "curto": true}'; end if;
+    foreach w in array v_pal loop v_w := v_w || format(' and %s like %L', v_nb, '%' || w || '%'); end loop;
+  elsif v_dig <> '' then v_w := v_w || format(' and e.cnpj like %L', left(v_dig, 14) || '%');
+  elsif btrim(coalesce(p_texto, '')) <> '' then return '{"total": 0, "itens": [], "curto": true}'; end if;
   if p_status = 'livre' then v_w := v_w || ' and not exists (select 1 from st where st.cnpj = e.cnpj)';
   elsif p_status is not null then v_w := v_w || format(' and exists (select 1 from st where st.cnpj = e.cnpj and st.status = %L)', p_status); end if;
   v_de := ' from public.listas_empresas e where ' || v_w || ' and not exists (select 1 from crm_priv.listas_repetidas r where r.cnpj = e.cnpj and r.lista_id = e.lista_id)';

@@ -737,3 +737,17 @@ button.gl-t{cursor:pointer}button.gl-t:hover strong{color:var(--pri);text-decora
   .toast{bottom:calc(84px + env(safe-area-inset-bottom));width:max-content;max-width:calc(100vw - 32px);text-align:center}
 }
 @media (min-width:1181px){.ini .stack+.stack .pend .item{flex-wrap:wrap}.ini .stack+.stack .pend .item .main{flex:1 1 100%}}
+@media (max-width:760px){.app{align-content:start}}   /* tela curta: o cabeçalho não estica */
+/* ── aviso de filtro ligado (Início) e de internet fora (formulários) ── */
+.filtrado{display:flex;align-items:center;gap:10px;margin:0 20px 12px;padding:8px 12px;border-radius:10px;background:var(--warn-soft);font-size:13px}
+.filtrado span{flex:1 1 auto;min-width:0}.filtrado .btn{flex:none}.filtrado svg.i{width:16px;height:16px;flex:none;color:var(--warn)}
+.sem-net{display:none}
+body.off .sem-net{display:flex;align-items:center;gap:8px;flex:1 1 100%;padding:8px 12px;border-radius:10px;background:var(--warn-soft);font-size:13px;font-weight:500;text-align:left}
+.sem-net svg.i{width:16px;height:16px;flex:none;color:var(--warn)}
+/* ── indicadores de Listas numa faixa só no celular ── */
+@media (max-width:760px){
+  .kpis.kfaixa{grid-template-columns:repeat(4,minmax(0,1fr));gap:0;background:var(--surf);border:1px solid var(--line);border-radius:var(--r);padding:8px 0;margin-bottom:12px}
+  .kfaixa .kpi{border:0;border-radius:0;box-shadow:none;background:none;padding:2px 6px;gap:2px;text-align:center;align-items:center;justify-content:flex-start}
+  .kfaixa .kpi+.kpi{border-left:1px solid var(--line2)}
+  .kfaixa .kpi .l{font-size:11px;line-height:1.2;order:2;text-align:center}.kfaixa .kpi .v{font-size:16px}.kfaixa .kpi .d{display:none}
+}
