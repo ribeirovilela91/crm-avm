@@ -13,7 +13,9 @@
 <link rel="icon" href="./img/favicon-16.png" sizes="16x16" type="image/png">
 <link rel="apple-touch-icon" href="./img/apple-touch-icon.png">
 <link rel="manifest" href="./manifest.webmanifest">
-<link rel="stylesheet" href="./app.css?v=20261228a">
+<!-- versão dos módulos: o mapa troca o endereço para TODOS que importam, então cada arquivo carrega uma vez só. Ao publicar, troque a versão aqui e no app.css -->
+<script type="importmap">{"imports":{"./config.js":"./config.js?v=20261231a","./data.js":"./data.js?v=20261231a","./demo.js":"./demo.js?v=20261231a","./relatorios.js":"./relatorios.js?v=20261231a","./ui-kit.js":"./ui-kit.js?v=20261231a","./ui.js":"./ui.js?v=20261231a"}}</script>
+<link rel="stylesheet" href="./app.css?v=20261231a">
 </head>
 <body>
 <div class="app">
@@ -84,6 +86,6 @@
 <div id="modais"></div>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
 <script src="./vendor/supabase-js-2.121.0.umd.js"></script>
-<script type="module" src="./ui.js"></script>
+<script type="module">import './ui.js';</script>
 </body>
 </html>

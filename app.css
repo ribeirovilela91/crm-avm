@@ -693,3 +693,47 @@ html:has(#modais>.overlay){background:light-dark(#93979a,#0e1519)}   /* o vão d
 body:has(#modais>.overlay) .painel,.overlay:not(:last-child) .modal>.corpo{overflow:hidden}
 .modal>.corpo,.painel,.menu,.cb-lista,.bp-lista,.gbusca .gres{scrollbar-width:thin;scrollbar-color:var(--mut2) transparent}
 @media (max-width:760px){.modal,.modal.sm,.modal.lg,.modal.md{height:100%;max-height:none}.modal>.corpo{flex:1 1 auto}}
+/* ── matriz e filiais / grupo: um cartão, as outras empresas abrem dentro dele ── */
+.emp-g{border-top:1px solid var(--line2)}.emp-g:first-child{border-top:0}
+.emp-g>.item{border-top:0}
+.emp-1{min-width:0}
+.emp-1 .main{width:100%}
+.emp-1 .chips{margin-top:4px}
+.mais-g{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);background:var(--surf);color:var(--pri);font:inherit;font-size:13px;font-weight:600;border-radius:999px;padding:3px 12px 3px 7px;min-height:30px;cursor:pointer}
+.mais-g:hover{border-color:var(--pri);background:var(--pri-soft)}
+.mais-g svg.i{width:15px;height:15px;transition:transform .15s}
+.mais-g[aria-expanded=true] svg.i{transform:rotate(90deg)}
+.grupo-corpo{margin:0 20px 14px;border:1px solid var(--line);border-left:3px solid #a47a22;border-radius:var(--r-sm);background:var(--surf2);overflow:hidden}
+.gl{display:flex;gap:8px 12px;align-items:center;justify-content:space-between;padding:8px 14px;border-top:1px solid var(--line2);flex-wrap:wrap}
+.gl:first-child{border-top:0}
+.gl.atual{background:var(--pri-soft)}
+.gl-t{flex:1 1 220px;min-width:0;display:flex;flex-direction:column;justify-content:center;min-height:40px;text-align:left;background:none;border:0;padding:0;font:inherit;color:inherit}
+button.gl-t{cursor:pointer}button.gl-t:hover strong{color:var(--pri);text-decoration:underline}
+.gl-t strong{font-size:14px;font-weight:600;overflow-wrap:anywhere}.gl-t .sub{font-size:13px;color:var(--mut)}
+.gl-nota{padding:10px 14px;font-size:13px;color:var(--mut);border-top:1px solid var(--line2)}.gl-nota:first-child{border-top:0}
+.card-grupo{margin-bottom:16px}
+.gl-topo{display:flex;gap:8px 12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:4px 20px 14px;font-size:14px;color:var(--mut)}
+.bp-op .mz{color:var(--pri)}
+.aviso-grupo:empty{display:none}
+.aviso-grupo .aviso-neutro{margin-top:8px}
+.so-cel{display:none}
+/* ── Início: 5 números clicáveis ── */
+.kpis.k5{grid-template-columns:repeat(5,minmax(0,1fr))}
+.kbt{font:inherit;color:inherit;cursor:pointer;transition:border-color .12s}
+.kbt:hover{border-color:var(--pri)}
+.kbt .d.venc{color:var(--bad)}
+.rank button.rk{width:100%;background:none;border:0;border-top:1px solid var(--line2);font:inherit;color:inherit;text-align:left;cursor:pointer}
+.rank button.rk:first-child{border-top:0}.rank button.rk:hover{background:var(--surf2)}
+@media (max-width:1180px){.kpis.k5{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:760px){
+  .mais-g{min-height:44px;padding:4px 14px 4px 8px}
+  .grupo-corpo{margin:0 12px 12px}
+  .gl-topo{padding:4px 16px 14px}
+  .kpis.k5{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .kpis.k5>.kbt:first-child{grid-column:1/-1}
+  .so-cel{display:block}.so-pc{display:none}
+  #ini-exec{flex:1 1 100%}
+  /* o aviso fica acima da barra de baixo e do botão + */
+  .toast{bottom:calc(84px + env(safe-area-inset-bottom));width:max-content;max-width:calc(100vw - 32px);text-align:center}
+}
+@media (min-width:1181px){.ini .stack+.stack .pend .item{flex-wrap:wrap}.ini .stack+.stack .pend .item .main{flex:1 1 100%}}

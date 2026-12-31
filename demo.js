@@ -234,11 +234,21 @@ export function gerarDemo({ meId = 'demo-me', isOwner = true, meNome = '', hoje 
         canceladaEm: tt[3] === 'cancelada' ? iso(somar(hoje, -2)) : '', criadoPor: meId, criadoEm: iso(somar(hoje, -7)), atualizadoEm: iso(somar(hoje, -1)) });
     });
   }
+  // matriz e filiais: a Rede Ipê tem uma filial cadastrada em outra carteira e mais duas só nas listas; o Bom Preço, uma só na lista
+  const ipe = store.empresas.find(e => e.nomeFantasia === 'Rede Ipê Combustíveis'), bom = store.empresas.find(e => e.nomeFantasia === 'Supermercado Bom Preço');
+  const lista = [];
+  const filial = (e, ordem, fantasia, municipio, uf) => ({ cnpj: cnpjDe(e.cnpj.slice(0, 8) + ordem), razaoSocial: e.razaoSocial, nomeFantasia: fantasia, municipio, uf, naLista: true, conflito: { conflito: false } });
+  if (ipe) {
+    const f2 = filial(ipe, '0002', 'Posto Ipê Araguari', 'Araguari', 'MG'), outro = execs[(execs.findIndex(x => x.uid === ipe._carteira) + 1) % execs.length];
+    store.empresas.push({ ...ipe, _id: 'de-ipe2', _carteira: outro.uid, _path: `carteiras/${outro.uid}/empresas/de-ipe2`, cnpj: f2.cnpj, nomeFantasia: f2.nomeFantasia, municipio: 'Araguari', uf: 'MG', contatos: [], conflitoCnpj: false });
+    lista.push({ ...f2, conflito: { conflito: true, executivo: outro.nome } }, filial(ipe, '0003', 'Posto Ipê Uberaba', 'Uberaba', 'MG'), filial(ipe, '0004', 'Posto Ipê Itumbiara', 'Itumbiara', 'GO'));
+  }
+  if (bom) lista.push(filial(bom, '0002', 'Bom Preço Mineiros', 'Mineiros', 'GO'));
   if (!isOwner) {
     store.delegacoes = store.delegacoes.filter(x => x._carteira === meId);
     for (const k of ['empresas', 'oportunidades', 'visitas']) store[k] = store[k].filter(x => x._carteira === meId);
     store.carteiras = store.carteiras.filter(c => c._id === meId);
     delete nomes['demo-x1']; delete nomes['demo-x2'];
   }
-  return { store, nomes };
+  return { store, nomes, lista };
 }

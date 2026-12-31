@@ -2457,6 +2457,7 @@ function itemDeLinhaLista(row) {
   for (const c of COLUNAS_LISTA) { const v = row[snake(c)]; o[c] = (v === null || v === undefined) ? '' : v; }
   o.cnpj = normalizarCnpj(o.cnpj);
   o.anoRegime = numOuNull(row.ano_regime);
+  o.listaId = row.lista_id || '';
   return o;
 }
 function itemStatus(listaId, row) {
@@ -2511,9 +2512,16 @@ export async function carregarMunicipio(listaId, municipio, { forcar = false } =
   return itens;
 }
 export function limparCacheListas() { _cacheMunicipio.clear(); }
+// "Todas as listas": buscarNaLista, indicadoresListaServidor, municipiosDaLista e as ações em lote aceitam este id no lugar do da lista.
+export const TODAS_LISTAS = '*';
 // Municípios da lista com contagens: [{uf, municipio, total, distribuidas, descartadas, livres}]
-export async function municipiosDaLista(listaId) {
+export async function municipiosDaLista(listaId, uf = '') {
   exigirListas();
+  if (listaId === TODAS_LISTAS) {   // muitas cidades: só as do estado escolhido
+    if (!str(uf)) return [];
+    const t = await rpc('municipios_listas', { p_uf: str(uf).toUpperCase() }, { escrita: false });
+    return (t || []).map((x) => ({ uf: str(uf).toUpperCase(), municipio: x.municipio || '', total: Number(x.total) || 0 }));
+  }
   const d = await rpc('municipios_lista', { p_lista: listaId }, { escrita: false });
   return (d || []).map((r) => {
     const total = Number(r.total) || 0, dist = Number(r.distribuidas) || 0, desc = Number(r.descartadas) || 0;
@@ -2527,17 +2535,21 @@ export async function buscarNaLista(listaId, filtros = {}, { pagina = 0, porPagi
   exigirListas();
   const f = filtros || {};
   const regs = Array.isArray(f.regimes) ? f.regimes.filter(Boolean) : (f.regime ? [f.regime] : null);
-  const d = await rpc('buscar_lista', {
+  const lim = Math.min(Math.max(Number(porPagina) || 50, 1), 500), off = Math.max(Number(pagina) || 0, 0) * lim;
+  const d = listaId === TODAS_LISTAS ? await rpc('buscar_listas', {
+    p_uf: str(f.uf).toUpperCase() || null, p_municipio: f.municipio ? normMun(f.municipio) : null, p_regimes: regs && regs.length ? regs : null,
+    p_porte: str(f.porte) || null, p_texto: str(f.texto) || null, p_status: str(f.status) || null, p_limite: lim, p_offset: off,
+  }, { escrita: false }) : await rpc('buscar_lista', {
     p_lista: listaId, p_uf: str(f.uf).toUpperCase() || null, p_municipio: f.municipio ? normMun(f.municipio) : null,
     p_regimes: regs && regs.length ? regs : null, p_porte: str(f.porte) || null, p_cnae: normalizarCnpj(f.cnae) || null,
     p_matriz_filial: str(f.matrizFilial) || null, p_texto: str(f.texto) || null, p_status: str(f.status) || null,
-    p_limite: Math.min(Math.max(Number(porPagina) || 50, 1), 500), p_offset: Math.max(Number(pagina) || 0, 0) * (Math.min(Math.max(Number(porPagina) || 50, 1), 500)),
+    p_limite: lim, p_offset: off,
   }, { escrita: false });
   return { total: Number(d?.total) || 0, itens: (d?.itens || []).map((r) => ({ ...itemDeLinhaLista(r), status: r.status || 'livre', carteira: r.carteira_id || null })) };
 }
 export async function indicadoresListaServidor(listaId) {
   exigirListas();
-  const d = await rpc('indicadores_lista', { p_lista: listaId }, { escrita: false }) || {};
+  const d = (listaId === TODAS_LISTAS ? await rpc('indicadores_listas', {}, { escrita: false }) : await rpc('indicadores_lista', { p_lista: listaId }, { escrita: false })) || {};
   return { total: Number(d.total) || 0, distribuidas: Number(d.distribuidas) || 0, descartadas: Number(d.descartadas) || 0,
     comProposta: Number(d.comProposta) || 0, contratos: Number(d.contratos) || 0, honorarioFechado: round2(d.honorarioFechado),
     mensalFechado: round2(d.mensalFechado), porExecutivo: d.porExecutivo || {} };
@@ -2597,6 +2609,29 @@ export async function reativarDaLista(listaId, cnpjs) {
   if (_listaAberta === listaId) carregarStatusLista(listaId).catch(() => {});
   return Number(n) || 0;
 }
+// Ações em lote vindas de "Todas as listas": itens [{listaId, cnpj}]; cada lista de origem é tratada na sua vez e o resultado é somado.
+function porLista(itens) {
+  const m = new Map();
+  for (const x of itens || []) { if (!x?.listaId) continue; if (!m.has(x.listaId)) m.set(x.listaId, []); m.get(x.listaId).push(x.cnpj); }
+  return [...m];
+}
+export async function distribuirItens(itens, carteira, opt = {}) {
+  const out = { criadas: [], puladas: [], interrompido: null };
+  const grupos = porLista(itens);
+  for (let i = 0; i < grupos.length; i++) {
+    const r = await distribuirDaLista(grupos[i][0], grupos[i][1], carteira, opt);
+    out.criadas.push(...r.criadas); out.puladas.push(...r.puladas);
+    if (r.interrompido) { out.interrompido = r.interrompido; for (const [, cs] of grupos.slice(i + 1)) out.puladas.push(...cs.map((c) => ({ cnpj: c, motivo: 'interrompido' }))); break; }
+  }
+  return out;
+}
+export async function descartarItens(itens, opt = {}) {
+  const out = { descartadas: 0, puladas: [] };
+  for (const [id, cs] of porLista(itens)) { const r = await descartarDaLista(id, cs, opt); out.descartadas += r.descartadas; out.puladas.push(...r.puladas); }
+  return out;
+}
+export async function reativarItens(itens) { let n = 0; for (const [id, cs] of porLista(itens)) n += await reativarDaLista(id, cs); return n; }
+
 // ------------------------------------------------------------ busca de prospect (cadastro de empresa; todos os papéis)
 const RE_BUSCA_CURTA = 3;
 // Dá para buscar? 3+ letras em alguma palavra, ou 4+ dígitos (CNPJ parcial, com ou sem pontuação).
@@ -2620,6 +2655,28 @@ export async function obterProspect(cnpj, listaId = null) {
   if (!validarCnpj(c)) return null;
   const d = await rpc('obter_prospect', { p_cnpj: c, p_lista: listaId }, { escrita: false });
   return d ? { ...d, conflito: conflitoDe(d.conflito) } : null;
+}
+
+// ------------------------------------------------------------ matriz e filiais (mesma raiz de CNPJ)
+export const raizCnpj = (c) => normalizarCnpj(c).slice(0, 8);
+export const ehMatriz = (c) => normalizarCnpj(c).slice(8, 12) === '0001';
+// Empresas do grupo nas listas + as cadastradas que a pessoa vê. -> { raiz, total, itens:[{cnpj, razaoSocial, nomeFantasia, municipio, uf, matriz, naLista, listaId, conflito}] }
+export async function empresasDoGrupo(cnpj, { limite = 100 } = {}) {
+  if (!_sb || !_me) throw new ErroCRM('sem_permissao', 'Sem acesso aos dados.');
+  const d = await rpc('empresas_do_grupo', { p_cnpj: normalizarCnpj(cnpj), p_limite: limite }, { escrita: false });
+  return { raiz: d?.raiz || raizCnpj(cnpj), total: Number(d?.total) || 0, itens: (d?.itens || []).map((x) => ({ ...x, conflito: conflitoDe(x.conflito) })) };
+}
+// { raiz: total de empresas do grupo } dos grupos com mais de uma, só para as empresas que a pessoa já vê.
+export async function contarFiliais() {
+  if (!_sb || !_me) return {};
+  return (await rpc('contar_filiais', {}, { escrita: false })) || {};
+}
+// Só aviso (nunca bloqueia): { executivos:[nomes de quem já atende o grupo], filial, matriz|null, semCota }
+export async function checarGrupoCnpj(cnpj, idIgnorar = null, { carteira = null } = {}) {
+  const c = normalizarCnpj(cnpj), vazio = { executivos: [], filial: false, matriz: null, semCota: false };
+  if (!_sb || !_me || !validarCnpj(c)) return vazio;
+  const d = await rpc('checar_grupo_cnpj', { p_cnpj: c, p_ignorar: idIgnorar, p_carteira: carteira || _me.id }, { escrita: false });
+  return { ...vazio, ...(d || {}) };
 }
 
 // ------------------------------------------------------------ importar lista pela tela (só gestor)
