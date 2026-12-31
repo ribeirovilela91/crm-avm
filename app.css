@@ -748,5 +748,27 @@ button.gl-t{cursor:pointer}button.gl-t:hover strong{color:var(--pri);text-decora
 .cartao .gp .av{position:static;margin-left:auto;box-shadow:none;opacity:1}
 .grupo-corpo.no-form{margin:12px 0 0}
 .abas-tar{margin-bottom:14px;border-bottom:1px solid var(--line)}
-@media (max-width:760px){.cartao .gp .btn{min-height:44px;padding:4px 10px;font-size:13px}.app{align-content:start}}
+@media (max-width:760px){.cartao .gp .btn{min-height:44px;padding:4px 10px;font-size:13px}}
 @media (min-width:761px){.cartao .gp{flex-wrap:nowrap}.cartao .gp .ganhar svg.i,.cartao .gp .perder svg.i{display:none}}
+@media (max-width:760px){.app{align-content:start}}   /* tela curta: o cabeçalho não estica */
+/* ── aviso de filtro ligado (Início) e de internet fora (formulários) ── */
+.filtrado{display:flex;align-items:center;gap:10px;margin:0 20px 12px;padding:8px 12px;border-radius:10px;background:var(--warn-soft);font-size:13px}
+.filtrado span{flex:1 1 auto;min-width:0}.filtrado .btn{flex:none}.filtrado svg.i{width:16px;height:16px;flex:none;color:var(--warn)}
+.sem-net{display:none}
+body.off .sem-net{display:flex;align-items:center;gap:8px;flex:1 1 100%;padding:8px 12px;border-radius:10px;background:var(--warn-soft);font-size:13px;font-weight:500;text-align:left}
+.sem-net svg.i{width:16px;height:16px;flex:none;color:var(--warn)}
+/* ── indicadores de Listas numa faixa só no celular ── */
+@media (max-width:760px){
+  .kpis.kfaixa{grid-template-columns:repeat(4,minmax(0,1fr));gap:0;background:var(--surf);border:1px solid var(--line);border-radius:var(--r);padding:8px 0;margin-bottom:12px}
+  .kfaixa .kpi{border:0;border-radius:0;box-shadow:none;background:none;padding:2px 6px;gap:2px;text-align:center;align-items:center;justify-content:flex-start}
+  .kfaixa .kpi+.kpi{border-left:1px solid var(--line2)}
+  .kfaixa .kpi .l{font-size:11px;line-height:1.2;order:2;text-align:center}.kfaixa .kpi .v{font-size:16px}.kfaixa .kpi .d{display:none}
+}
+/* ── participante: em espaço estreito (fechamento), papel e nome em cima, % e Remover embaixo ── */
+.parts{container-type:inline-size}
+@media (min-width:761px){@container (max-width:600px){
+  .parts .part{grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr);padding:12px;border:1px solid var(--line);border-radius:var(--r-sm)}
+  .parts .part>.btn{align-self:start;justify-self:end;margin-top:24px}
+}}
+.gl.achada{background:var(--pri-soft);box-shadow:inset 3px 0 0 var(--pri)}
+.aviso-lista .chips{margin-top:8px}

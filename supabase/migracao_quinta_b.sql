@@ -57,6 +57,18 @@ create policy tarefas_gestor_dono on public.tarefas_gestor for all to authentica
 drop trigger if exists crm_carimbo on public.tarefas_gestor;
 create trigger crm_carimbo before insert or update on public.tarefas_gestor for each row execute function crm_priv.tg_carimbo();
 
+-- tarefa ligada a uma empresa guarda também o nome dela: se a empresa for excluída, o cliente não se perde
+create or replace function crm_priv.tg_tarefa_cliente() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if new.empresa_id is not null and btrim(new.cliente) = '' then
+    new.cliente := coalesce((select left(coalesce(nullif(e.nome_fantasia, ''), nullif(e.razao_social, ''), 'CNPJ ' || e.cnpj), 120) from public.empresas e where e.id = new.empresa_id), '');
+  end if;
+  return new;
+end $$;
+drop trigger if exists crm_tarefa_cliente on public.tarefas_gestor;
+create trigger crm_tarefa_cliente before insert or update on public.tarefas_gestor for each row execute function crm_priv.tg_tarefa_cliente();
+
 -- grupo que ficou sem nenhuma empresa some sozinho
 create or replace function crm_priv.tg_grupo_vazio() returns trigger
 language plpgsql security definer set search_path = '' as $$
@@ -95,7 +107,7 @@ end $$;
 -- -> {id, executivos: [outros executivos com empresa no grupo — só aviso, só o nome]}
 create or replace function public.salvar_grupo(p_id text, p_nome text, p_empresas text[] default '{}') returns jsonb
 language plpgsql security definer set search_path = '' as $$
-declare v_id text := p_id; v_nome text := btrim(coalesce(p_nome, '')); v_antes text; v_alvo text[]; v_outro text;
+declare v_id text := p_id; v_nome text := btrim(coalesce(p_nome, '')); v_antes text; v_alvo text[]; v_outro text; v_novas text[];
 begin
   if not crm_priv.aprovado() then perform crm_priv.erro('sem_acesso', 'Sem acesso.'); end if;
   if v_nome = '' or length(v_nome) > 80 then perform crm_priv.erro('grupo_nome', 'Dê um nome ao grupo (até 80 letras).', '22023'); end if;
@@ -110,6 +122,7 @@ begin
     if v_antes <> v_nome then
       if not (crm_priv.ve_tudo() or crm_priv.grupo_todo_meu(v_id)) then perform crm_priv.erro('grupo_compartilhado', 'Este grupo tem empresa de outro executivo: só o gestor muda o nome.'); end if;
       update public.grupos set nome = v_nome where id = v_id;
+      perform crm_priv.auditar_grupo(array(select ge.empresa_id from public.grupo_empresas ge where ge.grupo_id = v_id), v_antes, v_nome);
     end if;
   end if;
   select array_agg(e.id) into v_alvo from public.empresas e
@@ -119,8 +132,13 @@ begin
   if v_id is null then insert into public.grupos (nome) values (v_nome) returning id into v_id; end if;
   if v_alvo is not null then
     if (select count(*) from public.grupo_empresas where grupo_id = v_id) + cardinality(v_alvo) > 500 then perform crm_priv.erro('grupo_grande', 'O grupo pode ter no máximo 500 empresas.', '22023'); end if;
-    insert into public.grupo_empresas (empresa_id, grupo_id) select x, v_id from unnest(v_alvo) x on conflict (empresa_id) do nothing;
-    perform crm_priv.auditar_grupo(v_alvo, '', v_nome);
+    with ins as (insert into public.grupo_empresas (empresa_id, grupo_id) select x, v_id from unnest(v_alvo) x order by x on conflict (empresa_id) do nothing returning empresa_id)
+      select array_agg(empresa_id) into v_novas from ins;
+    -- outra pessoa juntou a mesma empresa neste instante: desfaz tudo (inclusive o grupo novo) e avisa
+    if (select count(*) from public.grupo_empresas where grupo_id = v_id and empresa_id = any (v_alvo)) < cardinality(v_alvo) then
+      perform crm_priv.erro('ja_em_grupo', 'Uma das empresas acabou de entrar em outro grupo. Atualize a tela e confira.', 'P0001');
+    end if;
+    perform crm_priv.auditar_grupo(v_novas, '', v_nome);
   end if;
   return jsonb_build_object('id', v_id, 'executivos', (select coalesce(jsonb_agg(distinct crm_priv.nome_carteira(e.carteira_id)), '[]'::jsonb)
     from public.grupo_empresas ge join public.empresas e on e.id = ge.empresa_id where ge.grupo_id = v_id
@@ -165,8 +183,8 @@ begin
     from public.grupo_empresas ge join public.empresas e on e.id = ge.empresa_id where ge.grupo_id = p_grupo and not crm_priv.pode_ler(e.carteira_id));
 end $$;
 
-revoke all on function crm_priv.tg_grupo_vazio(), crm_priv.auditar_grupo(text[], text, text), crm_priv.grupo_todo_meu(text), crm_priv.exigir_grupo(text) from public, anon, authenticated;
-grant execute on function crm_priv.tg_grupo_vazio(), crm_priv.auditar_grupo(text[], text, text), crm_priv.grupo_todo_meu(text), crm_priv.exigir_grupo(text) to service_role;
+revoke all on function crm_priv.tg_grupo_vazio(), crm_priv.tg_tarefa_cliente(), crm_priv.auditar_grupo(text[], text, text), crm_priv.grupo_todo_meu(text), crm_priv.exigir_grupo(text) from public, anon, authenticated;
+grant execute on function crm_priv.tg_grupo_vazio(), crm_priv.tg_tarefa_cliente(), crm_priv.auditar_grupo(text[], text, text), crm_priv.grupo_todo_meu(text), crm_priv.exigir_grupo(text) to service_role;
 revoke all on function public.salvar_grupo(text, text, text[]), public.tirar_do_grupo(text), public.desfazer_grupo(text), public.outros_do_grupo(text) from public, anon;
 grant execute on function public.salvar_grupo(text, text, text[]), public.tirar_do_grupo(text), public.desfazer_grupo(text), public.outros_do_grupo(text) to authenticated, service_role;
 

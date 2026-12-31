@@ -116,8 +116,19 @@ function modalForm({ titulo, kind, id = null, ctx = null, corpo, onSalvar, rotul
   const bSalvar = el('button', { type: 'submit', class: 'btn pri' + (permitir ? '' : ' w') }, rotulo);
   bSalvar.setAttribute('form', 'frm' + (pilha.length + 1));
   form.id = 'frm' + (pilha.length + 1);
-  const m = abrirModal({ titulo, corpo: form, tamanho, form: { kind, id, ctx }, rodape: [...extrasRodape, btn('Cancelar', () => m.fechar()), bSalvar] });
+  const m = abrirModal({ titulo, corpo: form, tamanho, form: { kind, id, ctx }, rodape: [el('div', { class: 'sem-net', role: 'status' }, ico('alerta'), 'Sem internet. Seus dados continuam aqui; salve quando voltar.'), ...extrasRodape, btn('Cancelar', () => m.pedirFechar()), bSalvar] });
   m.formEl = form;
+  // Esc, X ou Cancelar com algo preenchido pela pessoa: pergunta antes de jogar fora
+  let mexeu = false, inicial = null, perguntando = false;
+  const retrato = () => JSON.stringify([lerRaw(form), m.extraSnap?.() ?? null]);
+  const tocou = ev => { if (ev.isTrusted && !mexeu) mexeu = true; };
+  setTimeout(() => { inicial ??= retrato(); }, 0);
+  for (const t of ['input', 'change', 'click']) form.addEventListener(t, tocou, true);
+  m.antesDeDescartar = () => {
+    if (S.demo || m.antesDeFechar || !mexeu || inicial === null || retrato() === inicial) return true;
+    if (!perguntando) { perguntando = true; confirmar('Descartar o que você preencheu?', 'O que você digitou nesta tela ainda não foi salvo.', { ok: 'Descartar', perigo: true, cancelar: 'Continuar preenchendo' }).then(sim => { perguntando = false; if (sim) m.fechar(); }); }
+    return false;
+  };
   if (S.demo) { geral.textContent = MSG_DEMO; geral.classList.add('demo'); }
   form.addEventListener('submit', async ev => {
     ev.preventDefault();
@@ -172,15 +183,17 @@ function alternarGrupo(g) {
   if (g.grupo && !gestor() && !S.demo) D.outrosDoGrupo(g.grupo._id).then(o => { S.grp.dados.set(g.id, o); render(); }).catch(() => {});
   if (!faltam.length) render();
 }
-const botaoGrupo = (g, n, rotulo) => el('button', { type: 'button', class: 'mais-g', 'aria-expanded': String(S.grp.abertos.has(g.id)), 'data-grupo': g.id, onclick: ev => { ev.stopPropagation(); alternarGrupo(g); } },
-  ico('chevr'), rotulo || `+ ${g.grupo ? plural(n, 'empresa', 'empresas') : plural(n, 'filial', 'filiais')}`);
+const botaoGrupo = (g, n, rotulo, { aberto = S.grp.abertos.has(g.id), alternar = () => alternarGrupo(g) } = {}) => el('button', { type: 'button', class: 'mais-g', 'aria-expanded': String(aberto), 'data-grupo': g.id, onclick: ev => { ev.stopPropagation(); alternar(); } },
+  ico('chevr'), rotulo || (n < 1 ? 'Ver grupo' : `+ ${g.grupo ? plural(n, 'empresa', 'empresas') : plural(n, 'filial', 'filiais')}`));
 // linhas de dentro do grupo: cadastradas (as que a pessoa vê) + as que só estão nas listas
-function linhasGrupo(g, atual = null) {
+// achadas: as que a busca da tela encontrou (destacadas). O grupo aberto pela busca só mostra as cadastradas: não gasta consulta das listas.
+function linhasGrupo(g, atual = null, { achadas = null, soCadastradas = false } = {}) {
   const raizes = g.raizes, locais = g.membros;
   const cnpjs = new Set(locais.map(e => e.cnpj)), fora = [];
   let faltam = 0, estado = null;
   for (const x of raizes) {
     const d = S.grp.dados.get(x);
+    if (!d && soCadastradas) continue;
     if (!d || d.carregando) { estado = estado || el('div', { class: 'gl-nota', role: 'status' }, 'Procurando as outras empresas nas listas…'); continue; }
     if (d.erro) { estado = el('div', { class: 'gl-nota', role: 'alert' }, d.erro + ' ', btn('Tentar de novo', () => carregarGrupo(x), 'sm')); continue; }
     fora.push(...d.itens.filter(i => !cnpjs.has(i.cnpj)));
@@ -189,7 +202,7 @@ function linhasGrupo(g, atual = null) {
   const linha = (x, e) => {
     const c = x.conflito || {}, mz = D.ehMatriz(x.cnpj), lugar = [x.municipio, x.uf].filter(Boolean).join('/');
     const corpo = [el('strong', null, e ? D.nomeEmpresa(e) : (x.nomeFantasia || x.razaoSocial || D.fmtCnpj(x.cnpj))), el('span', { class: 'sub num' }, [D.fmtCnpj(x.cnpj), lugar].filter(Boolean).join(' · '))];
-    return el('div', { class: 'gl' + (e && e._id === atual ? ' atual' : ''), 'data-cnpj': x.cnpj },
+    return el('div', { class: 'gl' + (e && e._id === atual ? ' atual' : '') + (e && achadas?.has(e._id) ? ' achada' : ''), 'data-cnpj': x.cnpj },
       e ? el('button', { type: 'button', class: 'gl-t', onclick: () => abrirPainel('empresa', e._id) }, corpo) : el('div', { class: 'gl-t' }, corpo),
       el('span', { class: 'chips' }, tag(mz ? 'Matriz' : 'Filial', mz ? 'pri' : ''),
         e ? tag(e._id === atual ? 'Esta ficha' : gestor() ? 'Com ' + nomeExec(e._carteira) : 'Cadastrada', 'ok') : c.conflito ? tag('Com ' + (c.executivo || 'outro executivo'), 'warn') : tag('Só na lista de prospecção', 'info'),
@@ -218,33 +231,43 @@ function formGrupo(id = null, ctx = null) {
   const fEmp = campoEmpresa('', { req: false, listaInicial: livres(), onChange: idE => { const e = empresa(idE); if (!e) return; sel2.add(D.raizCnpj(e.cnpj)); fEmp.setLista(livres()); desenhar(); } });
   fEmp.querySelector('label').textContent = 'Pôr uma empresa no grupo';
   fEmp.querySelector('.btn.plain')?.remove();
+  // empresas de colegas no grupo (o executivo não vê quais): com elas, ele pode ficar com uma só ou nenhuma
+  let colegas = gestor() ? 0 : Number(S.grp.dados.get('g:' + id)?.n) || 0;
+  const MSG_UMA = 'Um grupo precisa de pelo menos duas empresas. Para acabar com ele, desfaça o grupo: nenhuma empresa é apagada.';
+  const podeDesf = id && (dono() || (!assistente() && !colegas));
+  async function desfazer() {
+    if (S.demo) return aviso('Desfazer grupo', MSG_DEMO);
+    if (!await confirmar('Desfazer grupo', `Desfazer "${g0.nome}"? As empresas continuam cadastradas, só deixam de aparecer juntas.`, { ok: 'Desfazer', perigo: true })) return;
+    try { await D.desfazerGrupo(id); m.fechar(); toast('Grupo desfeito'); } catch (e) { aviso('Não foi possível desfazer', msgErro(e)); }
+  }
+  if (id && !gestor() && !S.demo) D.outrosDoGrupo(id).then(o => { S.grp.dados.set('g:' + id, o); if (o.n !== colegas) { colegas = o.n; desenhar(); } }).catch(() => {});
   function desenhar() {
     lista.replaceChildren(...(sel2.size ? [...sel2].filter(x => minhas.has(x)).map(x => { const es = minhas.get(x); return el('div', { class: 'gl', 'data-raiz': x },
       el('div', { class: 'gl-t' }, el('strong', null, nomeRz(x)), el('span', { class: 'sub num' }, [D.fmtCnpj(es[0].cnpj), es.length > 1 ? 'e ' + plural(es.length - 1, 'filial cadastrada', 'filiais cadastradas') : '', gestor() ? 'com ' + [...new Set(es.map(e => nomeExec(e._carteira)))].join(' e ') : ''].filter(Boolean).join(' · '))),
       btn('Tirar', () => { sel2.delete(x); fEmp.setLista(livres()); desenhar(); }, 'sm ghost', { 'aria-label': 'Tirar ' + nomeRz(x) })); }) : [el('div', { class: 'gl-nota' }, 'Escolha abaixo as empresas do mesmo dono.')]));
     const ex = [...new Set([...sel2].flatMap(x => (minhas.get(x) || []).map(e => e._carteira)))];
-    avis.replaceChildren(...(gestor() && ex.length > 1 ? [el('div', { class: 'aviso-lista' }, `Atenção: este grupo tem empresas de ${ex.map(nomeExec).join(' e ')}. É só um aviso: cada um continua vendo só as suas.`)] : []));
+    avis.replaceChildren(...(gestor() && ex.length > 1 ? [el('div', { class: 'aviso-lista' }, `Atenção: este grupo tem empresas de ${ex.map(nomeExec).join(' e ')}. É só um aviso: cada um continua vendo só as suas.`)] : []),
+      ...(id && rz0.size && sel2.size < 2 && !colegas ? [el('div', { class: 'aviso-lista', 'data-aviso': 'so-uma', role: 'status' }, MSG_UMA + (podeDesf ? '' : ' Peça ao gestor para desfazer.'), podeDesf ? el('div', { class: 'chips' }, btn('Desfazer grupo', desfazer, 'sm perigo')) : null)] : []));
   }
   desenhar();
   const corpo = el('div', null, el('p', { class: 'dica', style: { marginTop: 0 } }, 'Junte empresas de CNPJ diferentes do mesmo dono. Matriz e filiais entram e saem juntas. Tirar do grupo não apaga a empresa.'),
-    el('div', { class: 'grid' }, campo({ k: 'nomeGrupo', l: 'Nome do grupo', req: true, max: 80, full: true, ph: 'Ex.: Grupo do João' }, g0?.nome || '')), lista, avis, el('div', { class: 'grid', style: { marginTop: '12px' } }, fEmp));
-  const podeDesf = id && (S.demo ? dono() : dono() || (!assistente() && !(S.grp.dados.get('g:' + id)?.n)));
+    el('div', { class: 'grid' }, campo({ k: 'nomeGrupo', l: 'Nome do grupo', req: true, max: 80, full: true, ph: 'Ex.: Grupo do João', dica: 'Este nome é visto pelos executivos que têm empresa neste grupo.' }, g0?.nome || '')), lista, avis, el('div', { class: 'grid', style: { marginTop: '12px' } }, fEmp));
   const m = modalForm({ titulo: g0 ? 'Editar grupo' : 'Juntar empresas em grupo', kind: 'grupo', id, ctx, corpo, tamanho: 'md', rotulo: 'Salvar grupo',
-    extrasRodape: podeDesf ? [btn('Desfazer grupo', async () => {
-      if (S.demo) return aviso('Desfazer grupo', MSG_DEMO);
-      if (!await confirmar('Desfazer grupo', `Desfazer "${g0.nome}"? As empresas continuam cadastradas, só deixam de aparecer juntas.`, { ok: 'Desfazer', perigo: true })) return;
-      try { await D.desfazerGrupo(id); m.fechar(); toast('Grupo desfeito'); } catch (e) { aviso('Não foi possível desfazer', msgErro(e)); }
-    }, 'ghost perigo')] : [],
+    extrasRodape: podeDesf ? [btn('Desfazer grupo', desfazer, 'ghost perigo')] : [],
     onSalvar: async form => {
       const nome = lerRaw(corpo).nomeGrupo.trim(), er = {};
       if (!nome) er.nomeGrupo = 'Dê um nome ao grupo.';
-      if (!sel2.size || (!id && sel2.size < 2)) er.empresaId = id ? 'O grupo precisa de uma empresa. Para acabar com ele, use "Desfazer grupo".' : 'Escolha pelo menos duas empresas de CNPJ diferentes.';
+      if (id && !gestor()) try { colegas = (await D.outrosDoGrupo(id)).n; } catch { /* vale o que já se sabe */ }
+      if (!id && sel2.size < 2) er.empresaId = 'Escolha pelo menos duas empresas de CNPJ diferentes.';
+      if (id && sel2.size < 2 && !colegas && (sel2.size < rz0.size || !sel2.size)) er.empresaId = MSG_UMA;
       if (Object.keys(er).length) { setErros(form, er, Object.values(er)[0]); return false; }
       const de = x => minhas.get(x)[0]._id;
       const r = await D.salvarGrupo({ id, nome, entram: [...sel2].filter(x => !rz0.has(x)).map(de), saem: [...rz0].filter(x => !sel2.has(x) && minhas.has(x)).map(de) });
       if (!gestor() && r.executivos.length) setTimeout(() => aviso('Grupo salvo', `${r.executivos.join(' e ')} também atende empresa deste grupo.`), 60);
       return true;
     } });
+  m.extraSnap = () => ({ raizes: [...sel2] });
+  m.extraRestore = x => { if (Array.isArray(x?.raizes)) { sel2.clear(); x.raizes.forEach(z => sel2.add(z)); fEmp.setLista(livres()); desenhar(); } };
   return m;
 }
 function agruparPorRaiz() { const m = new Map(); for (const e of [...ST().empresas].sort(porMatriz)) { const x = D.raizCnpj(e.cnpj); if (!m.has(x)) m.set(x, []); m.get(x).push(e); } return m; }
@@ -692,9 +715,12 @@ function formEmpresa(id = null, ctx = null, { aoSalvar = null } = {}) {
     try { const d = await D.obterProspect(mz.cnpj, mz.listaId); if (!iC.isConnected) return; if (d) { usarProspect(d); return; } } catch { /* segue só com o CNPJ */ }
     setRaw(iC.closest('form'), { cnpj: D.fmtCnpj(mz.cnpj), razaoSocial: '', nomeFantasia: '' }); checarCnpj(); preencherCnpj(false);
   }
+  let grupoVisto = null;   // {chave, g}: sair e voltar ao campo não gasta outra consulta da cota
   async function checarGrupo(c, meu) {
+    const cart = e ? e._carteira : (gestor() ? ($('[data-k=_carteira]', gIdent)?.value || null) : null), chave = c + '|' + cart;
+    if (grupoVisto?.chave !== chave) grupoVisto = { chave, p: D.checarGrupoCnpj(c, id, { carteira: cart }) };
     let g;
-    try { g = await D.checarGrupoCnpj(c, id, { carteira: e ? e._carteira : (gestor() ? ($('[data-k=_carteira]', gIdent)?.value || null) : null) }); } catch { return; }
+    try { g = await grupoVisto.p; } catch { grupoVisto = null; return; }
     if (meu !== seqCnpj || D.normalizarCnpj(iC.value) !== c) return;
     const mz = g.matriz, minhaMz = mz && ST().empresas.find(x => x.cnpj === mz.cnpj);
     avG.replaceChildren(...[
@@ -771,6 +797,13 @@ function formEmpresa(id = null, ctx = null, { aoSalvar = null } = {}) {
       if (dados.regimeTributario && dados.regimeTributario === origem.regimeTributario) dados.anoRegime = origem.anoRegime;
     }
     const val = D.validarEmpresa({ ...(e || {}), ...dados });
+    const naBusca = !dados.cnpj && busca ? $('.cb-in', busca).value.trim() : '';
+    if (naBusca) {   // digitou na busca, mas nada foi escolhido: fala do que a pessoa digitou
+      const d = digitos(naBusca), soNum = !/[a-zà-ú]/i.test(naBusca), msg = !soNum ? `Você digitou “${naBusca}” em “Buscar nas listas”, mas não escolheu a empresa. Escolha uma da lista ou preencha o CNPJ aqui.`
+        : D.validarCnpj(d) ? `O CNPJ ${D.fmtCnpj(d)} ainda está em “Buscar nas listas”. Escolha a empresa na lista ou digite o CNPJ aqui.`
+        : `O número digitado em “Buscar nas listas” (${naBusca}) não é um CNPJ válido. Confira os 14 dígitos.`;
+      setErros(form, { cnpj: msg }, 'Confira o CNPJ.'); return false;
+    }
     if (!val.ok) { setErros(form, val.erros, 'Confira os campos destacados.'); return false; }
     const opt = { carteira: (!e && gestor()) ? (raw._carteira || null) : null, ignorarConflito: false };
     try { return await D.salvarEmpresa(dados, id, opt); }
@@ -778,7 +811,7 @@ function formEmpresa(id = null, ctx = null, { aoSalvar = null } = {}) {
       if (err?.code !== 'conflito_cnpj') throw err;
       if (err?.extra?.soGestor || assistente()) { setErros(form, { cnpj: err.message }, err.message); return false; }
       const quem = err?.extra?.executivo ? `por ${err.extra.executivo}` : 'por outro executivo';
-      const ok = await confirmar('Empresa já está sendo trabalhada', `Esta empresa já está sendo trabalhada ${quem}. Se salvar mesmo assim, ela fica marcada como conflito para o gestor decidir de quem é.`, { ok: 'Salvar mesmo assim' });
+      const ok = await confirmar('Empresa já está sendo trabalhada', `Esta empresa já está sendo trabalhada ${quem}. Se salvar mesmo assim, ela fica marcada como conflito para o gestor decidir de quem é.`, { ok: 'Salvar mesmo assim', ler: true });
       if (!ok) return false;
       return await D.salvarEmpresa(dados, id, { ...opt, ignorarConflito: true });
     }
@@ -900,7 +933,7 @@ function formOportunidade(id = null, ctx = null) {
       const val = D.validarOportunidade({ ...(o || {}), ...dados });
       if (!val.ok) { setErros(fm, val.erros, 'Confira os campos destacados.'); return false; }
       if (dados.etapa === 'ganho' && !dados.participantes.length && !(o && o.etapa === 'ganho')) {
-        if (!await confirmar('Fechar sem parceiro?', 'Este contrato será fechado SEM parceiro: nenhuma comissão será atribuída. Confirma?', { ok: 'Fechar sem parceiro', cancelar: 'Escolher parceiro' })) return false;
+        if (!await confirmar('Fechar sem parceiro?', 'Este contrato será fechado SEM parceiro: nenhuma comissão será atribuída. Confirma?', { ok: 'Fechar sem parceiro', cancelar: 'Escolher parceiro', ler: true })) return false;
       }
       return await D.salvarOportunidade(dados, id);
     } });
@@ -1009,7 +1042,7 @@ function formEtapa(opId, ctx) {
       const val = D.validarOportunidade(c);
       if (!val.ok) { setErros(fm, val.erros, 'Preencha os campos exigidos para esta etapa.'); return false; }
       if (alvo === 'ganho' && !(ex.participantes || []).length) {
-        if (!await confirmar('Fechar sem parceiro?', 'Esta conta será fechada SEM parceiro, subparceiro ou indicador: nenhuma comissão será atribuída. Confirma?', { ok: 'Fechar sem parceiro', cancelar: 'Escolher parceiro' })) return false;
+        if (!await confirmar('Fechar sem parceiro?', 'Esta conta será fechada SEM parceiro, subparceiro ou indicador: nenhuma comissão será atribuída. Confirma?', { ok: 'Fechar sem parceiro', cancelar: 'Escolher parceiro', ler: true })) return false;
       }
       return await D.mudarEtapa(opId, alvo, ex) ?? true;
     } });
@@ -1307,7 +1340,7 @@ async function excluir(tipo, id) {
 async function inativarParceiro(id) {
   if (!podeEscrever()) return aviso('Inativar', msgBloq());
   const p = parceiro(id);
-  if (!await confirmar('Inativar parceiro', `Inativar "${p?.nome || 'parceiro'}"? Ele deixa de aparecer em novas oportunidades; o histórico e as comissões continuam.`, { ok: 'Inativar' })) return;
+  if (!await confirmar('Inativar parceiro', `Inativar "${p?.nome || 'parceiro'}"? Ele deixa de aparecer em novas oportunidades; o histórico e as comissões continuam.`, { ok: 'Inativar', ler: true })) return;
   try { await D.salvarParceiro({ ativo: false }, id); toast('Parceiro inativado'); } catch (e) { aviso('Não foi possível inativar', msgErro(e)); }
 }
 
@@ -1470,7 +1503,7 @@ function cardGrupo(e) {
   const juntar = g.grupo ? null : btn('Juntar com outra empresa do mesmo dono', () => formGrupo(null, { empresaId: e._id }), 'sm ghost w', { icone: 'aperto' });
   return card(g.grupo ? 'Grupo: ' + g.grupo.nome : 'Matriz e filiais', el('div', { class: 'grupo-ficha' },
     el('div', { class: 'gl-topo' }, el('span', null, (D.ehMatriz(e.cnpj) ? 'Esta é a matriz' : 'Esta é uma filial') + (temMz ? '' : ' (matriz não cadastrada)') + (n < 1 ? '. Nenhuma outra empresa encontrada.' : '.')),
-      el('span', { class: 'chips' }, juntar, n > 0 || g.grupo ? botaoGrupo(g, n, aberto ? 'Fechar' : `Ver ${plural(n + 1, 'empresa', 'empresas')} do grupo`) : null)),
+      el('span', { class: 'chips' }, juntar, n > 0 || g.grupo ? botaoGrupo(g, n, aberto ? 'Fechar' : n < 1 ? 'Ver grupo' : `Ver ${plural(n + 1, 'empresa', 'empresas')} do grupo`) : null)),
     aberto ? el('div', { class: 'grupo-corpo' }, linhasGrupo(g, e._id)) : null), { flush: true, cls: 'card-grupo' });
 }
 function detEmpresa(e, c) {
@@ -1825,13 +1858,16 @@ function telaInicio() {
   const abertasT = tarefas().filter(t => t.status === 'aberta' && (!ex || t._carteira === ex)).sort((a, b) => (a.prazo || '').localeCompare(b.prazo || ''));
   const minhasT = extrasG().filter(t => t.status === 'aberta').sort((a, b) => (a.prazo || '9').localeCompare(b.prazo || '9'));
   const cTar = (abertasT.length || gestor()) ? card(dono() ? 'Tarefas' : gestor() ? 'Tarefas da equipe' : 'Tarefas delegadas', abertasT.length || minhasT.length
-    ? el('div', { class: 'lista' }, minhasT.slice(0, 2).map(t => itemTarefaG(t, { marcar: true })), abertasT.slice(0, gestor() ? 3 : 8).map(t => itemTarefa(t, { comExecutivo: gestor() && !ex })),
+    ? el('div', { class: 'lista' }, minhasT.slice(0, 2).map(t => itemTarefaG(t, { marcar: true })), abertasT.slice(0, gestor() ? 3 : abertasT.length).map(t => itemTarefa(t, { comExecutivo: gestor() && !ex })),
       gestor() && (abertasT.length > 3 || minhasT.length > 2) ? el('div', { class: 'mais', style: { padding: '10px 20px' } }, el('a', { href: '#tarefas', class: 'link' }, `Ver todas (${abertasT.length + minhasT.length})`)) : null)
     : vazioBonito('Nenhuma tarefa aberta', 'Delegue tarefas aos executivos; elas aparecem no Início deles.', { icone: 'check', neutro: true, acoes: verDelegar() ? [btn('Delegar tarefa', () => formTarefa(null, { carteira: ex || '' }), 'sm')] : [] }),
     { id: 'h-tar', flush: true, cnt: abertasT.length + minhasT.length, extra: gestor() ? el('a', { href: '#tarefas', class: 'link' }, 'Abrir tarefas') : null }) : null;
-  const cPend = card(S.pendTipo === 'par' ? 'Negócios parados' : 'Pendências', pend.length ? el('div', { class: 'lista pend' }, vis.map(itemPend),
+  const verTodas = () => { S.pendTipo = ''; render(); };
+  const faixa = S.pendTipo ? el('div', { class: 'filtrado', role: 'status' }, ico('filtro'), el('span', null, 'Mostrando só ', el('strong', null, 'negócios parados'), todasP.length > pend.length ? `. Há mais ${plural(todasP.length - pend.length, 'pendência', 'pendências')}.` : '.'), btn('Ver todas', verTodas, 'sm')) : null;
+  const cPend = card(S.pendTipo ? 'Negócios parados' : 'Pendências', [faixa, pend.length ? el('div', { class: 'lista pend' }, vis.map(itemPend),
     pend.length > LIM ? el('div', { class: 'mais' }, btn(S.pendTodas ? 'Mostrar menos' : `Ver todas (${pend.length})`, () => { S.pendTodas = !S.pendTodas; render(); }, 'sm ghost')) : null)
-    : vazioBonito(vz('Tudo em dia', 'oportunidades', 'visitas'), 'Nenhuma visita sem resultado, follow-up vencido ou negócio parado.'), { id: 'h-pend', flush: true, cnt: pend.length, extra: S.pendTipo ? btn('Ver todas as pendências', () => { S.pendTipo = ''; render(); }, 'sm ghost') : null });
+    : S.pendTipo ? vazioBonito(vz('Nenhum negócio parado', 'oportunidades'), todasP.length ? 'Mas há outras pendências: toque em "Ver todas".' : null)
+    : vazioBonito(vz('Tudo em dia', 'oportunidades', 'visitas'), 'Nenhuma visita sem resultado, follow-up vencido ou negócio parado.')], { id: 'h-pend', flush: true, cnt: pend.length });
   // alterações feitas pela assistente na carteira de quem está logado (executivo dono / gestor na própria carteira)
   const cAlt = blocoAlteracoes();
   // conflitos (gestor)
@@ -1849,10 +1885,10 @@ function telaInicio() {
   const num5 = (k, rot, icone, valor, rodape, ir, ruim = false) => el('button', { type: 'button', class: 'kpi kbt', 'data-m': k, onclick: ir }, el('span', { class: 'l' }, el('span', { class: 'ico' }, ico(icone)), rot),
     el('b', { class: 'v' }, String(valor)), el('span', { class: 'd' + (ruim ? ' venc' : '') }, rodape));
   const macro = el('div', { class: 'kpis k5', 'aria-label': 'Resumo' },
-    num5('neg', 'Em negociação', 'funil', M.negociacao, curto(M.negociacaoValor) + ' em honorários', () => { location.hash = '#funil'; }),
+    num5('neg', 'Em andamento', 'funil', M.negociacao, curto(M.negociacaoValor) + ' em honorários', () => { location.hash = '#funil'; }),
     num5('fec', 'Fechados no mês', 'trofeu', M.fechados, curto(M.fechadosValor) + ' em honorários', () => { Object.assign(S.rel, { ano: Number(h.slice(0, 4)), mes: Number(h.slice(5, 7)) }); location.hash = '#relatorios'; }),
     num5('vis', 'Próximas visitas', 'cal', M.visitas, M.visitasHoje ? `em 7 dias · ${n0(M.visitasHoje)} hoje` : 'em 7 dias', () => { Object.assign(S.vis, { modo: 'lista', status: 'Agendada', de: h, ate: M.visitasAte }); location.hash = '#agenda'; }),
-    num5('tar', 'Tarefas abertas', 'check', M.tarefas, M.tarefasVencidas ? plural(M.tarefasVencidas, 'vencida', 'vencidas') : 'nenhuma vencida', () => { if (gestor()) { const eq = M.tarefasVencidas ? vencidasT(ex).length : abertasT.length; S.tar = { f: M.tarefasVencidas ? 'vencidas' : 'abertas', aba: !eq && minhasT.length ? 'minhas' : 'equipe' }; location.hash = '#tarefas'; } else irPara('h-tar'); }, !!M.tarefasVencidas),
+    num5('tar', 'Tarefas abertas', 'check', M.tarefas, M.tarefasVencidas ? plural(M.tarefasVencidas, 'vencida', 'vencidas') : 'nenhuma vencida', () => { if (gestor()) { S.tar = { f: 'abertas', aba: 'todas' }; location.hash = '#tarefas'; } else irPara('h-tar'); }, !!M.tarefasVencidas),
     num5('par', 'Negócios parados', 'relogio', M.parados, M.parados ? 'sem novidade há dias' : 'tudo andando', () => { S.pendTipo = 'par'; render(); irPara('h-pend'); }, !!M.parados));
   return el('div', null, head, macro,
     el('div', { class: 'grid2 ini' }, el('div', { class: 'stack' }, cAgenda, cTar), el('div', { class: 'stack' }, cPend, cAlt, cConf, cRank)));
@@ -2068,19 +2104,21 @@ function telaEmpresas() {
   const achou = new Set(es.map(e => e._id));
   const grupos = agruparEmpresas(todas).filter(g => g.membros.some(e => achou.has(e._id))).sort((a, b) => (a.grupo?.nome || D.nomeEmpresa(a.cabeca)).localeCompare(b.grupo?.nome || D.nomeEmpresa(b.cabeca), 'pt-BR'));
   const linhas = grupos.slice(0, 300).map(g => {
-    const e = g.cabeca, n = outrasDoGrupo(g), aberto = S.grp.abertos.has(g.id), execs = [...new Set(g.membros.map(x => x._carteira))];
+    const chB = q + '|' + g.id, pelaBusca = !!g.grupo && q.length >= 3 && !S.grp.abertos.has(g.id) && S.grp.fechouBusca !== chB;   // buscou uma empresa do grupo: já abre nela
+    const e = g.cabeca, n = outrasDoGrupo(g), aberto = pelaBusca || S.grp.abertos.has(g.id), execs = [...new Set(g.membros.map(x => x._carteira))];
+    const alternar = () => { if (pelaBusca) { S.grp.fechouBusca = chB; render(); } else { S.grp.fechouBusca = chB; alternarGrupo(g); } };
     const outra = achou.has(e._id) ? null : g.membros.find(x => achou.has(x._id));   // o filtro achou a filial: mostra qual
     return el('div', { class: 'emp-g' + (aberto ? ' aberto' : ''), 'data-raiz': g.id }, el('div', { class: 'item ' + cols },
-      el('div', { class: 'k emp-1' }, el('button', { type: 'button', class: 'main', onclick: () => g.grupo ? alternarGrupo(g) : abrirPainel('empresa', e._id) },
+      el('div', { class: 'k emp-1' }, el('button', { type: 'button', class: 'main', onclick: () => g.grupo ? alternar() : abrirPainel('empresa', e._id) },
         el('strong', null, g.grupo ? g.grupo.nome : D.nomeEmpresa(e)), el('span', { class: 'sub num' }, g.grupo ? D.nomeEmpresa(e) + ' · ' + D.fmtCnpj(e.cnpj) : D.fmtCnpj(e.cnpj))),
-        g.grupo || !D.ehMatriz(e.cnpj) || n > 0 || outra ? el('div', { class: 'chips' }, n > 0 || g.grupo ? botaoGrupo(g, n) : null, g.grupo ? tag('Grupo', 'pri') : D.ehMatriz(e.cnpj) ? null : tag('Matriz não cadastrada', ''),
+        g.grupo || !D.ehMatriz(e.cnpj) || n > 0 || outra ? el('div', { class: 'chips' }, n > 0 || g.grupo ? botaoGrupo(g, n, null, { aberto, alternar }) : null, g.grupo ? tag('Grupo', 'pri') : D.ehMatriz(e.cnpj) ? null : tag('Matriz não cadastrada', ''),
           outra ? el('span', { class: 'sub' }, 'Achado em: ' + D.nomeEmpresa(outra) + (outra.municipio ? ' · ' + outra.municipio : '')) : null) : null),
       el('span', { class: 'c' }, [e.municipio, e.uf].filter(Boolean).join('/') || '—'),
       el('span', { class: 'c' }, e.regimeTributario || '—'),
       el('span', { class: 'c xm' }, e.segmento || '—'),
       el('span', { class: 'c k chips' }, (e.simples || e.mei) ? tag('Simples/MEI', 'bad') : seloCnpj(e), g.membros.some(x => x.conflitoCnpj) ? tag('Conflito', 'bad') : null),
       ger ? el('span', { class: 'c', title: execs.map(nomeExec).join(', ') }, nomeExec(e._carteira) + (execs.length > 1 ? ` +${execs.length - 1}` : '')) : null),
-    aberto ? el('div', { class: 'grupo-corpo' }, linhasGrupo(g)) : null);
+    aberto ? el('div', { class: 'grupo-corpo' }, linhasGrupo(g, null, { achadas: q && g.grupo ? achou : null, soCadastradas: pelaBusca })) : null);
   });
   const tab = es.length ? el('div', { class: 'tabela' },
     el('div', { class: 'thead ' + cols }, el('span', null, 'Empresa'), el('span', null, 'Cidade'), el('span', null, 'Regime'), el('span', { class: 'xm' }, 'Segmento'), el('span', null, 'Cartão CNPJ'), ger ? el('span', null, 'Executivo') : null),
@@ -2139,7 +2177,7 @@ function telaAgenda() {
       botoesCSV('visitas', () => R.gerarCSV(todos, R.COLUNAS.visitas), h.slice(0, 7))));
     const tot = ls.length; ls = ls.slice(0, 300);
     wrap.append(card(null, ls.length ? el('div', { class: 'lista' }, ls.map(l => itemVisita(l, { comData: true }))) : vazioBonito(vz('Nenhuma visita com estes filtros', 'visitas'), null, { icone: 'cal', neutro: true }), { flush: true }),
-      tot > 300 ? el('p', { class: 'vazio' }, `Mostrando 300 de ${tot}. Use o período.`) : null);
+      tot > 300 ? el('p', { class: 'vazio' }, `Mostrando 300 de ${tot}. Use o período.`) : '');
   }
   return wrap;
 }
@@ -2454,7 +2492,7 @@ function textoCobrancas(t) {
 }
 async function cancelarTarefa(id) {
   if (S.demo) return aviso('Cancelar tarefa', MSG_DEMO);
-  if (!await confirmar('Cancelar tarefa', 'Cancelar esta tarefa? Ela continua no histórico como cancelada.', { ok: 'Cancelar tarefa', cancelar: 'Voltar' })) return;
+  if (!await confirmar('Cancelar tarefa', 'Cancelar esta tarefa? Ela continua no histórico como cancelada.', { ok: 'Cancelar tarefa', cancelar: 'Voltar', ler: true })) return;
   try { await D.cancelarDelegacao(id); toast('Tarefa cancelada'); } catch (e) { aviso('Não foi possível cancelar', msgErro(e)); }
 }
 async function excluirTarefa(id) {
@@ -2488,8 +2526,8 @@ function formTarefaGestor(id = null, ctx = null) {
   novoForm();
   const t = id ? tarefasG().find(x => x._id === id) : null;
   if (id && !t) return aviso('Tarefa', TRAD.nao_encontrado);
-  const v = t || { prioridade: 'normal', prazo: D.hojeISO(), empresaId: ctx?.empresaId || '' };
-  const fCli = campo({ k: 'cliente', l: 'Cliente (texto livre, opcional)', max: 120, full: true, ph: 'Quando o cliente não está no CRM' }, v.cliente);
+  const v = t || { prioridade: 'normal', prazo: '', empresaId: ctx?.empresaId || '' };
+  const fCli = campo({ k: 'cliente', l: 'Cliente (texto livre, opcional)', max: 120, full: true, ph: 'Quando o cliente não está no CRM' }, v.empresaId ? '' : v.cliente);   // com empresa ligada, o banco guarda o nome dela em cliente (fica se a empresa for excluída)
   const fEmp = campoEmpresa(v.empresaId || '', { req: false, listaInicial: [...ST().empresas].sort((a, b) => D.nomeEmpresa(a).localeCompare(D.nomeEmpresa(b), 'pt-BR')), onChange: x => { fCli.hidden = !!x; } });
   fEmp.querySelector('label').textContent = 'Empresa cadastrada (opcional)'; fEmp.querySelector('.btn.plain')?.remove(); fCli.hidden = !!v.empresaId;
   const corpo = el('div', null, el('p', { class: 'dica', style: { marginTop: 0 } }, 'Só você vê esta tarefa.'), el('div', { class: 'grid' },
@@ -2515,14 +2553,16 @@ function itemTarefaG(t, { marcar = false } = {}) {
       marcar ? null : btn('Editar', () => formTarefaGestor(t._id), 'sm ghost'),
       marcar ? null : btn('Excluir', async () => { if (!S.demo && !await confirmar('Excluir tarefa', `Excluir "${t.titulo}"? Esta ação não pode ser desfeita.`, { ok: 'Excluir', perigo: true })) return; acaoTarefaG(() => D.excluirTarefaGestor(t._id), 'Tarefa excluída'); }, 'sm ghost perigo')));
 }
-const abasTarefas = F => dono() ? el('div', { class: 'abas-tar' }, abas([['equipe', 'Delegadas à equipe', tarefas().filter(t => t.status === 'aberta' && (!exec() || t._carteira === exec())).length], ['minhas', [el('span', { class: 'rl' }, 'Minhas tarefas administrativas'), el('span', { class: 'rc' }, 'Só minhas')], tarefasG().filter(t => t.status === 'aberta').length]], F.aba || 'equipe', k => { S.tar = { f: 'abertas', aba: k }; render(); })) : null;
+const abaTar = F => dono() ? (F.aba || 'todas') : 'equipe';
+const abasTarefas = F => dono() ? el('div', { class: 'abas-tar' }, abas([['todas', 'Todas', [...tarefas().filter(t => !exec() || t._carteira === exec()), ...extrasG()].filter(t => t.status === 'aberta').length],
+  ['equipe', [el('span', { class: 'rl' }, 'Delegadas à equipe'), el('span', { class: 'rc' }, 'Delegadas')], tarefas().filter(t => t.status === 'aberta' && (!exec() || t._carteira === exec())).length], ['minhas', [el('span', { class: 'rl' }, 'Minhas tarefas administrativas'), el('span', { class: 'rc' }, 'Administrativas')], tarefasG().filter(t => t.status === 'aberta').length]], abaTar(F), k => { S.tar = { f: 'abertas', aba: k }; render(); })) : null;
 function telaMinhasTarefas(F) {
-  const filtro = { abertas: t => t.status === 'aberta' && !vencidaG(t), vencidas: vencidaG, concluidas: t => t.status === 'concluida' };
+  const filtro = { abertas: t => t.status === 'aberta', vencidas: vencidaG, concluidas: t => t.status === 'concluida' };
   if (!filtro[F.f]) F.f = 'abertas';
   const cont = Object.fromEntries(Object.entries(filtro).map(([k, f]) => [k, tarefasG().filter(f).length]));
   const lista = tarefasG().filter(filtro[F.f]).sort((a, b) => (a.prazo || '9').localeCompare(b.prazo || '9') || (a.prioridade === 'alta' ? -1 : 1));
   const nova = () => btn('Nova tarefa', () => formTarefaGestor(), 'pri w', { icone: 'mais' });
-  return el('div', null, el('div', { class: 'phead' }, el('div', { class: 'tt' }, el('h1', null, 'Tarefas'), el('div', { class: 'sub' }, `${plural(cont.abertas, 'aberta', 'abertas')} no prazo · ${plural(cont.vencidas, 'vencida', 'vencidas')} · só você vê`)), el('div', { class: 'acts' }, nova())),
+  return el('div', null, el('div', { class: 'phead' }, el('div', { class: 'tt' }, el('h1', null, 'Tarefas'), el('div', { class: 'sub' }, `${plural(cont.abertas, 'aberta', 'abertas')}, ${cont.vencidas ? 'sendo ' + plural(cont.vencidas, 'vencida', 'vencidas') : 'nenhuma vencida'} · só você vê`)), el('div', { class: 'acts' }, nova())),
     abasTarefas(F),
     el('div', { class: 'tbar' }, el('div', { class: 'seg', role: 'group', 'aria-label': 'Situação', id: 'targ-f' }, [['abertas', 'Abertas'], ['vencidas', 'Vencidas'], ['concluidas', 'Concluídas']].map(([k, l]) =>
       el('button', { type: 'button', 'aria-pressed': String(F.f === k), dataset: { f: k }, onclick: () => { F.f = k; render(); } }, l, ' ', el('span', { class: 'cnum' }, String(cont[k])))))),
@@ -2533,12 +2573,12 @@ function telaTarefas() {
   if (!gestor()) { location.hash = '#inicio'; return el('div'); }
   const F = S.tar || (S.tar = { f: 'abertas' });
   if (F.aba === 'minhas' && dono()) return telaMinhasTarefas(F);
-  const todas = tarefas().filter(t => !ex || t._carteira === ex);
-  const filtro = { abertas: t => t.status === 'aberta' && !(t.prazo && t.prazo < h), vencidas: t => t.status === 'aberta' && t.prazo && t.prazo < h, concluidas: t => t.status === 'concluida', canceladas: t => t.status === 'cancelada' };
-  const cont = Object.fromEntries(Object.entries(filtro).map(([k, f]) => [k, todas.filter(f).length]));
+  const minhas = abaTar(F) === 'todas' ? extrasG() : [], todas = tarefas().filter(t => !ex || t._carteira === ex);   // "Todas" = o que o número do Início soma
+  const filtro = { abertas: t => t.status === 'aberta', vencidas: t => t.status === 'aberta' && t.prazo && t.prazo < h, concluidas: t => t.status === 'concluida', canceladas: t => t.status === 'cancelada' };
+  const cont = Object.fromEntries(Object.entries(filtro).map(([k, f]) => [k, todas.filter(f).length + minhas.filter(f).length]));
   const lista = todas.filter(filtro[F.f]).sort((a, b) => (a.prazo || '').localeCompare(b.prazo || '') || (a.prioridade === 'alta' ? -1 : 1));
   const head = el('div', { class: 'phead' }, el('div', { class: 'tt' }, el('h1', null, dono() ? 'Tarefas' : 'Tarefas delegadas'),
-    el('div', { class: 'sub' }, `${plural(cont.abertas, 'aberta', 'abertas')} no prazo · ${plural(cont.vencidas, 'vencida', 'vencidas')}` + (ex ? ' · ' + nomeExec(ex) : ' · toda a equipe'))),
+    el('div', { class: 'sub' }, `${plural(cont.abertas, 'aberta', 'abertas')}, ${cont.vencidas ? 'sendo ' + plural(cont.vencidas, 'vencida', 'vencidas') : 'nenhuma vencida'}` + (ex ? ' · ' + nomeExec(ex) : ' · toda a equipe'))),
     el('div', { class: 'acts' }, verDelegar() ? btn('Delegar tarefa', () => formTarefa(null, { carteira: ex || '' }), 'pri', { icone: 'mais' }) : null));
   const seg = el('div', { class: 'tbar' }, el('div', { class: 'seg', role: 'group', 'aria-label': 'Situação', id: 'tar-f' },
     [['abertas', 'Abertas'], ['vencidas', 'Vencidas'], ['concluidas', 'Concluídas'], ['canceladas', 'Canceladas']].map(([k, l]) =>
@@ -2547,6 +2587,8 @@ function telaTarefas() {
   for (const t of lista) { if (!grupos.has(t._carteira)) grupos.set(t._carteira, []); grupos.get(t._carteira).push(t); }
   const cards = [...grupos.entries()].sort((a, b) => nomeExec(a[0]).localeCompare(nomeExec(b[0]), 'pt-BR')).map(([uid, ts]) =>
     card(nomeExec(uid) + (carteirasVis().find(c => c.uid === uid)?.gerenciada ? ' (gerenciada)' : ''), el('div', { class: 'lista' }, ts.map(t => itemTarefa(t))), { flush: true, cnt: ts.length, cls: 'grupo-tar' }));
+  const minhasF = minhas.filter(filtro[F.f]).sort((a, b) => (a.prazo || '9').localeCompare(b.prazo || '9'));
+  if (minhasF.length) cards.unshift(card('Minhas tarefas administrativas', el('div', { class: 'lista' }, minhasF.map(t => itemTarefaG(t))), { flush: true, cnt: minhasF.length, cls: 'grupo-tar' }));
   return el('div', null, head, abasTarefas(F), seg, cards.length ? el('div', { class: 'stack' }, cards)
     : el('div', { class: 'card' }, vazioBonito(vz({ abertas: 'Nenhuma tarefa aberta', vencidas: 'Nenhuma tarefa vencida', concluidas: 'Nenhuma tarefa concluída', canceladas: 'Nenhuma tarefa cancelada' }[F.f], 'delegacoes'),
       F.f === 'abertas' ? 'Delegue uma tarefa a um executivo: ela aparece no Início dele.' : null, { icone: 'check', neutro: F.f !== 'vencidas', acoes: F.f === 'abertas' && verDelegar() ? [btn('Delegar tarefa', () => formTarefa(null, { carteira: ex || '' }), 'pri')] : [] })));
@@ -2970,11 +3012,12 @@ function telaListas() {
     fsel('lis-st', 'Situação', Object.entries(ROT_STATUS_L), f.status, 'status', 'Todas'),
     (f.uf || f.municipio || f.regime || f.porte || f.texto || f.status !== 'livre') ? btn('Limpar', () => { if (todas) f.muns = null; Object.assign(f, { uf: '', municipio: '', regime: '', porte: '', texto: '', status: 'livre', pagina: 0, sel: new Set() }); buscarListaUi(); }, 'sm ghost') : null);
   const ind = f.ind;
-  const kp = ind ? el('div', { class: 'kpis' },
+  const pe = x => x ? el('span', { class: 'd' }, x) : '';   // no celular (faixa) o rodapé some
+  const kp = ind ? el('div', { class: 'kpis kfaixa' },
     kpiCard(todas ? 'Empresas nas listas' : 'Empresas na lista', 'doc', n0(ind.total), '', ''),
-    kpiCard('Distribuídas', 'users', n0(ind.distribuidas), '', ind.total ? pct(Math.round(ind.distribuidas / ind.total * 1000) / 10) + (todas ? ' do total' : ' da lista') : ''),
-    kpiCard('Viraram proposta', 'etapa', n0(ind.comProposta), '', ind.distribuidas ? pct(Math.round(ind.comProposta / ind.distribuidas * 1000) / 10) + ' das distribuídas' : ''),
-    kpiCard('Contratos', 'trofeu', n0(ind.contratos), '', ind.honorarioFechado ? brl(ind.honorarioFechado) + ' de honorário' : '')) : null;
+    kpiCard('Distribuídas', 'users', n0(ind.distribuidas), '', pe(ind.total ? pct(Math.round(ind.distribuidas / ind.total * 1000) / 10) + (todas ? ' do total' : ' da lista') : '')),
+    kpiCard('Viraram proposta', 'etapa', n0(ind.comProposta), '', pe(ind.distribuidas ? pct(Math.round(ind.comProposta / ind.distribuidas * 1000) / 10) + ' das distribuídas' : '')),
+    kpiCard('Contratos', 'trofeu', n0(ind.contratos), '', pe(ind.honorarioFechado ? brl(ind.honorarioFechado) + ' de honorário' : ''))) : null;
   const res = f.res, itens = res?.itens || [];
   const podeDist = dono() && !S.demo && podeEscrever();
   const podeDesc = !S.demo && podeEscrever() && typeof D.podeDescartarLista === 'function' && D.podeDescartarLista();
@@ -3008,6 +3051,7 @@ function telaListas() {
     btn('Última', () => { f.pagina = Math.ceil(total / POR_PAG) - 1; buscarListaUi(); }, 'sm ghost so-pc', { disabled: ini + POR_PAG >= total })) : (total ? el('p', { class: 'contagem' }, plural(total, 'empresa', 'empresas')) : null);
   const corpo = f.erro ? el('div', { class: 'geral', role: 'alert' }, f.erro)
     : (!res && f.carregando) ? el('div', { class: 'load' }, el('div', { class: 'spin' }), el('p', null, 'Buscando…'))
+    : res?.curto ? el('div', { class: 'card' }, vazioBonito('Digite ao menos 3 letras do nome da empresa', 'Palavras comuns, como "ltda", "me" e "brasil", não contam. Também dá para buscar pelos números do CNPJ.', { icone: 'busca', neutro: true }))
     : !itens.length ? el('div', { class: 'card' }, vazioBonito('Nenhuma empresa com estes filtros', 'Troque o município, o regime ou a situação.', { icone: 'filtro', neutro: true }))
     : el('div', { class: 'tabela' + (f.carregando ? ' carregando' : '') },
       el('div', { class: 'thead cols-lis' + (podeSel ? ' sel' : '') }, podeSel ? el('span', null, '') : null, el('span', null, 'Empresa'), el('span', null, 'Cidade'), el('span', null, 'Regime'), el('span', { class: 'xm' }, 'Atividade'), el('span', { class: 'xm' }, 'Contato'), el('span', null, 'Situação')),
@@ -3219,7 +3263,7 @@ function montarCasca() {
   preencherIcones();
   $('#renBtn').append(ico('lapis')); $('#userBtn').append(ico('dotsv')); $('#menuBtn').append(ico('menu')); $('#buscaBtnM').append(ico('busca')); $('#sideClose').append(ico('x'));
   $('.ico-busca').append(ico('busca'));
-  addEventListener('hashchange', () => { const ant = S.rota; lerRota(); fecharSide(); if (ant !== S.rota) { fecharPainel(); fecharMenu(); scrollTo(0, 0); } render(); });
+  addEventListener('hashchange', () => { const ant = S.rota; lerRota(); fecharSide(); if (ant !== S.rota) { S.pendTipo = ''; S.pendTodas = false; fecharPainel(); fecharMenu(); scrollTo(0, 0); } render(); });
   $('#execSel').addEventListener('change', ev => { S.exec = ev.target.value || null; render(); });
   $('#novoBtn').addEventListener('click', menuNovo);
   $('#renBtn').addEventListener('click', () => formApelido(null, { uid: exec() }));
@@ -3232,7 +3276,7 @@ function montarCasca() {
     if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); abrirBusca(); return; }
     if (e.key !== 'Escape') return;
     if (menuEstaAberto()) { fecharMenu(); return; }
-    if (pilha.length) { pilha[pilha.length - 1].fechar(); return; }
+    if (pilha.length) { const m = pilha[pilha.length - 1]; (m.pedirFechar || m.fechar)(); return; }
     if (S.painel) { fecharPainel(); return; }
     fecharSide();
   });

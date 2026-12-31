@@ -566,7 +566,7 @@ function ordenarVisitas(arr, soHora = false) {
   const re = rankDe(arr, 'empresa');
   return arr.sort((a, b) => (soHora ? 0 : cmpRaw(a.data, b.data)) || cmpRaw(a.hora, b.hora) || re.get(a.empresa) - re.get(b.empresa));
 }
-// Os 5 números do Início (mesmas regras do painelHoje; P pode vir pronto). "Em negociação" = todas as oportunidades abertas do funil.
+// Os 5 números do Início (mesmas regras do painelHoje; P pode vir pronto). "Em andamento" = todas as oportunidades abertas do funil.
 export function painelMacro(store, hoje, { executivo = null, P = null, extras = [] } = {}) {
   const h = hoje && RE_DIA.test(hoje) ? hoje : hojeLocal(), fim = somarDias(h, 6), mes = h.slice(0, 7);
   const ex = (x) => !executivo || x._carteira === executivo;
