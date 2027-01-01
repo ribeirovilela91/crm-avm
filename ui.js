@@ -852,7 +852,7 @@ function formLead(id = null, ctx = null) {
     el('p', { class: 'dica', style: { margin: '10px 0 0', fontSize: '13px' } }, 'Entra em Prospecção, com o primeiro contato para 7 dias. O CNPJ só é exigido a partir da Apresentação.'));
   const av = $('[data-aviso=parecidas]', corpo);
   const lugar = t => { const m0 = String(t || '').trim().match(/^(.*?)\s*[\/,-]\s*([a-z]{2})$/i); return m0 && D.UFS.includes(m0[2].toUpperCase()) ? { municipio: m0[1].trim(), uf: m0[2].toUpperCase() } : { municipio: String(t || '').trim(), uf: '' }; };
-  const parecidas = raw => { const c = gestor() ? raw._carteira : me()?.id; return c ? D.empresasParecidas(ST().empresas.filter(e => e._carteira === c), { nome: raw.nome, telefone: raw.telefone }) : []; };
+  const parecidas = raw => { const c = gestor() ? raw._carteira : me()?.id; return c ? D.empresasParecidas(ST().empresas.filter(e => e._carteira === c), { nome: raw.nome, telefone: raw.telefone }, ids?.empresaId || null) : []; };
   function checar() {
     const ps = parecidas(lerRaw(corpo));
     av.replaceChildren(...(ps.length ? [el('div', { class: 'aviso-lista', role: 'status' }, el('strong', null, 'Pode ser repetida. '), gestor() ? 'Nesta carteira já tem:' : 'Você já tem:',
@@ -1877,7 +1877,7 @@ function abrirPrimeiros(pegar) { modalLista('Aguardando primeiro contato', () =>
 function itemPrimeiro(a, fechar, comExec = gestor() && !exec()) {
   const e = empresa(a.empresaId), h = D.hojeISO();
   return el('div', { class: 'item' }, el('button', { type: 'button', class: 'main', onclick: () => { fechar(); abrirPainel('oportunidade', a.id); } }, el('strong', null, a.empresa),
-    el('span', { class: 'sub' }, [[e?.municipio, e?.uf].filter(Boolean).join('/'), a.data ? (a.data < h ? 'prazo venceu ' : 'prazo ') + quandoRel(a.data, h) : 'sem prazo', comExec ? a.executivo : ''].filter(Boolean).join(' · '))),
+    el('span', { class: 'sub' }, [[e?.municipio, e?.uf].filter(Boolean).join('/'), a.data ? (a.data < h ? 'prazo venceu ' : 'prazo ') + quandoRel(a.data, h) : 'sem prazo', a.texto && a.texto !== R.ACAO_PRIMEIRO_CONTATO && a.texto !== 'Próxima ação' ? 'Ação: ' + a.texto : '', comExec ? a.executivo : ''].filter(Boolean).join(' · '))),
     el('div', { class: 'ia' }, botoesRua(e, { mapa: false }), btn('Registrar contato', () => formContato(a.id), 'sm w')));
 }
 
@@ -1965,11 +1965,14 @@ function pendencias(P, { agrupar = true } = {}) {
 function agruparPend(arr, primeiros) {
   const equipe = gestor() && !exec(), gs = new Map(), fica = [];
   const por = (chave, base, x) => { if (!gs.has(chave)) gs.set(chave, { ...base, itens: [] }); gs.get(chave).itens.push(x); };
-  for (const a of primeiros) por('pri|' + (equipe ? a.executivo : ''), { tipo0: 'pri', executivo: a.executivo }, a);
+  // ação combinada (texto próprio) vencida ou previsão vencida nunca some dentro do grupo: fica à vista, com o próprio texto
+  const propria = x => x.tipos.includes('prev') || x.tipos.includes('atr') || (!!x.texto && x.texto !== R.ACAO_PRIMEIRO_CONTATO);
+  const soltas = new Set(arr.filter(x => x.primeiro && propria(x)).map(x => x.id)), paradas = new Set(arr.filter(x => x.tipos.includes('par')).map(x => x.id));
+  for (const a of primeiros) if (!soltas.has(a.id)) por('pri|' + (equipe ? a.executivo : ''), { tipo0: 'pri', executivo: a.executivo }, a);
   for (const k of [...gs.keys()]) if (gs.get(k).itens.length < MIN_IGUAIS) gs.delete(k);
   for (const x of arr) {
     const t = x.tipos[0];
-    if (x.primeiro && gs.has('pri|' + (equipe ? x.executivo : ''))) continue;   // já está na linha do primeiro contato
+    if (x.primeiro && !soltas.has(x.id) && gs.has('pri|' + (equipe ? x.executivo : ''))) continue;   // já está na linha do primeiro contato
     if (equipe) por(t + '|' + x.executivo, { tipo0: t, executivo: x.executivo }, x);
     else if (t === 'par' || t === 'sem') por(t, { tipo0: t, executivo: x.executivo }, x);
     else if (t === 'fup' && x.texto) por('fup|' + normBusca(x.texto), { tipo0: 'fup', texto: x.texto, executivo: x.executivo }, x);
@@ -1978,7 +1981,7 @@ function agruparPend(arr, primeiros) {
   for (const [chave, g] of gs) {
     if (g.itens.length < MIN_IGUAIS) { fica.push(...g.itens); continue; }
     const venc = g.tipo0 === 'pri' ? g.itens.filter(a => a.data && a.data < D.hojeISO()).length : 0;
-    fica.push({ grupo: chave, tipo0: g.tipo0, itens: g.itens, texto: g.texto, vencidos: venc, executivo: g.executivo, dias: Math.max(0, ...g.itens.map(x => Number(x.dias) || 0)), tipos: [g.tipo0 === 'pri' ? (venc ? 'fup' : 'pri') : g.tipo0] });
+    fica.push({ grupo: chave, tipo0: g.tipo0, itens: g.itens, texto: g.texto, vencidos: venc, paradas: g.tipo0 === 'pri' ? g.itens.filter(a => paradas.has(a.id)).length : 0, executivo: g.executivo, dias: Math.max(0, ...g.itens.map(x => Number(x.dias) || 0)), tipos: [g.tipo0 === 'pri' ? (venc ? 'fup' : 'pri') : g.tipo0] });
   }
   return fica;
 }
@@ -1987,7 +1990,7 @@ const ROT_GRUPO = { pri: ['empresa aguardando primeiro contato', 'empresas aguar
 function itemGrupoPend(g) {
   const t = TIPOS_PEND[g.tipos[0]], equipe = gestor() && !exec(), frase = plural(g.itens.length, ...ROT_GRUPO[g.tipo0]), titulo = frase[0].toUpperCase() + frase.slice(1);
   const prox = g.tipo0 === 'pri' ? g.itens.map(a => a.data).filter(d => d && d >= D.hojeISO()).sort()[0] : '';
-  const sub = [equipe ? g.executivo : '', g.texto ? 'Ação: ' + g.texto : '', g.tipo0 === 'pri' ? [g.vencidos ? plural(g.vencidos, 'com prazo vencido', 'com prazo vencido') : '', prox ? 'próximo prazo ' + D.fmtData(prox) : ''].filter(Boolean).join(', ') : g.dias ? `o mais antigo há ${plural(g.dias, 'dia', 'dias')}` : ''].filter(Boolean).join(' · ');
+  const sub = [equipe ? g.executivo : '', g.texto ? 'Ação: ' + g.texto : '', g.tipo0 === 'pri' ? [g.vencidos ? plural(g.vencidos, 'com prazo vencido', 'com prazo vencido') : '', g.paradas ? plural(g.paradas, 'parada', 'paradas') : '', prox ? 'próximo prazo ' + D.fmtData(prox) : ''].filter(Boolean).join(', ') : g.dias ? `o mais antigo há ${plural(g.dias, 'dia', 'dias')}` : ''].filter(Boolean).join(' · ');
   const abrir = () => {
     const pegar = () => { const P = R.painelHoje(ST(), D.hojeISO(), { executivo: exec() }); return (pendencias(P).find(x => x.grupo === g.grupo)?.itens) || (g.tipo0 === 'pri' ? P.primeiroContato : pendencias(P, { agrupar: false })).filter(x => g.itens.some(y => y.id === x.id)); };
     const cmp = (a, b) => (a.data || '9').localeCompare(b.data || '9') || String(a.empresa).localeCompare(String(b.empresa), 'pt-BR');

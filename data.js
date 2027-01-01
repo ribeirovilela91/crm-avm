@@ -778,7 +778,21 @@ function carregado() {
   for (const t of ['empresas', 'oportunidades', 'visitas', 'parceiros', 'carteiras', 'delegacoes', 'listas', 'teses']) o[t] = !!(_me && _carregado[t]);
   return o;
 }
+// uma falha de rede com o aparelho ainda "online" não dispara o evento de volta: tenta sozinho até conseguir
+const VOLTA_REDE_MS = 8000;
+let _timerVolta = null;
+function tentarVoltar() {
+  if (_timerVolta) return;
+  _timerVolta = setTimeout(async () => {
+    _timerVolta = null;
+    if (_estado.estado !== 'offline' || !_sb || !_me) return;
+    if (globalThis.navigator?.onLine !== false && !abaOculta()) await ressincronizar().catch(() => {});
+    if (_estado.estado === 'offline') tentarVoltar();
+  }, VOLTA_REDE_MS);
+  if (typeof _timerVolta?.unref === 'function') _timerVolta.unref();
+}
 function setEstado(novo, extra = {}) {
+  if (novo === 'offline') tentarVoltar();
   const ant = _estado;
   const prox = { ..._estado, ...extra, estado: novo };
   if (novo !== 'carregando') { prox.lento = false; if (!('mensagem' in extra)) prox.mensagem = ''; }
