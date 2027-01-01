@@ -1508,7 +1508,7 @@ function armarResync() {
   if (_timerResync) clearInterval(_timerResync);
   _timerResync = setInterval(() => {
     const passo = _sinc.semRpc ? (_sinc.aoVivo ? COMPLETA_SEM_RPC_MS : PASSO_MS) : (_sinc.aoVivo ? PASSO_MS : PASSO_SEM_AO_VIVO_MS);
-    if (!abaOculta() && Date.now() - _sinc.ultima >= passo - 2000) ressincronizar().catch(() => {});
+    if (!abaOculta() && Math.abs(Date.now() - _sinc.ultima) >= passo - 2000) ressincronizar().catch(() => {});
   }, 30 * 1000);
   if (_timerResync && typeof _timerResync.unref === 'function') _timerResync.unref();
 }
@@ -1551,7 +1551,7 @@ async function rodarSincronizacao(completa) {
   _sinc.ultima = Date.now();
   try {
     let feita = false;
-    if (!completa && !_sinc.semRpc && _sinc.desde && Date.now() - _sinc.completaEm < COMPLETA_MS) feita = await sincronizarMudancas(ger);
+    if (!completa && !_sinc.semRpc && _sinc.desde && Math.abs(Date.now() - _sinc.completaEm) < COMPLETA_MS) feita = await sincronizarMudancas(ger);
     if (ger !== _geracao) return;
     if (!feita) {
       await pontoDePartida(ger);
@@ -1562,7 +1562,12 @@ async function rodarSincronizacao(completa) {
     if (ger !== _geracao) return;
     if (_estado.estado === 'offline') setEstado('pronto', { mensagem: '' });
     else if (_estado.mensagem && (_sinc.aoVivo || !/ao vivo/.test(_estado.mensagem))) setMensagem('');
-  } catch (e) { if (ger === _geracao) traduzirErro(e); }
+  } catch (e) {
+    if (ger !== _geracao) return;
+    const x = traduzirErro(e);
+    // desativado (ou acesso retirado) com o tempo real caído: refaz a entrada, que esvazia a tela e avisa
+    if (x?.extra?.motivo === 'sem_acesso' && _sessao) await iniciarSessao(_sessao, { forcar: true }).catch(() => {});
+  }
 }
 // aplica só o que mudou; devolve false se o banco ainda não tem a função
 async function sincronizarMudancas(ger) {
@@ -1599,7 +1604,8 @@ async function sincronizarMudancas(ger) {
         continue;
       }
       const novo = t === 'carteiras' ? itemCarteira(row) : deLinha(t, row);
-      if (ant && Date.parse(ant.atualizadoEm || 0) > Date.parse(novo.atualizadoEm || 0)) continue;   // o tempo real já trouxe versão mais nova
+      // só vale se a linha mudou aqui enquanto a resposta vinha: a data é a do INÍCIO da gravação, e quem confirma por último pode ter data menor
+      if (ant && mexidasAqui.has(t) && Date.parse(ant.atualizadoEm || 0) > Date.parse(novo.atualizadoEm || 0)) continue;
       if (ant && iguais(ant, novo)) continue;
       if (t === 'teses' && ant && (ant.nome !== novo.nome || ant.ordem !== novo.ordem)) nomeProdutoMudou = true;
       mapa(t).set(id, novo); mudadas.add(t);
@@ -1723,7 +1729,7 @@ export async function init({ onChange, onStatus } = {}) {
   }
   const doc = g.document;
   if (doc && typeof doc.addEventListener === 'function') {
-    doc.addEventListener('visibilitychange', () => { if (!abaOculta() && Date.now() - _sinc.ultima > VOLTA_ABA_MS) ressincronizar().catch(() => {}); });
+    doc.addEventListener('visibilitychange', () => { if (!abaOculta() && Math.abs(Date.now() - _sinc.ultima) > VOLTA_ABA_MS) ressincronizar().catch(() => {}); });
   }
   let session = null;
   try { const r = await _sb.auth.getSession(); session = r?.data?.session || null; } catch (e) { session = null; }
