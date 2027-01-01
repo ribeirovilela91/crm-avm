@@ -757,6 +757,14 @@ button.gl-t{cursor:pointer}button.gl-t:hover strong{color:var(--pri);text-decora
 .sem-net{display:none}
 body.off .sem-net{display:flex;align-items:center;gap:8px;flex:1 1 100%;padding:8px 12px;border-radius:10px;background:var(--warn-soft);font-size:13px;font-weight:500;text-align:left}
 .sem-net svg.i{width:16px;height:16px;flex:none;color:var(--warn)}
+/* ── histórico de alterações e empresas excluídas ── */
+.bloco{display:block}.bloco+.bloco{margin-top:8px}
+.hist{padding:10px 0;border-bottom:1px solid var(--line2)}.hist:first-child{padding-top:0}
+.hist .hq{font-size:14px}.hist .sub{color:var(--mut);font-size:12.5px}
+.hist .hc{display:flex;gap:10px;align-items:flex-start;justify-content:space-between;margin-top:6px;font-size:13.5px}
+.hist .ht{min-width:0;overflow-wrap:anywhere}.hist .hk{color:var(--mut)}.hv{white-space:pre-wrap}.hist .hc .btn{flex:none}
+.item.exc .main .sub{display:block}
+@media (max-width:760px){.hist .hc{flex-direction:column;gap:4px}}
 /* ── indicadores de Listas numa faixa só no celular ── */
 @media (max-width:760px){
   .kpis.kfaixa{grid-template-columns:repeat(4,minmax(0,1fr));gap:0;background:var(--surf);border:1px solid var(--line);border-radius:var(--r);padding:8px 0;margin-bottom:12px}
@@ -772,12 +780,3 @@ body.off .sem-net{display:flex;align-items:center;gap:8px;flex:1 1 100%;padding:
 }}
 .gl.achada{background:var(--pri-soft);box-shadow:inset 3px 0 0 var(--pri)}
 .aviso-lista .chips{margin-top:8px}
-
-/* ── histórico de alterações e empresas excluídas ── */
-.bloco{display:block}.bloco+.bloco{margin-top:8px}
-.hist{padding:10px 0;border-bottom:1px solid var(--line2)}.hist:first-child{padding-top:0}
-.hist .hq{font-size:14px}.hist .sub{color:var(--mut);font-size:12.5px}
-.hist .hc{display:flex;gap:10px;align-items:flex-start;justify-content:space-between;margin-top:6px;font-size:13.5px}
-.hist .ht{min-width:0;overflow-wrap:anywhere}.hist .hk{color:var(--mut)}.hv{white-space:pre-wrap}.hist .hc .btn{flex:none}
-.item.exc .main .sub{display:block}
-@media (max-width:760px){.hist .hc{flex-direction:column;gap:4px}}

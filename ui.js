@@ -1726,7 +1726,8 @@ function detParceiro(p, c) {
     filhos.length ? card('Subparceiros ligados', el('div', { class: 'lista' }, filhos.map(x => el('div', { class: 'item' },
       el('button', { type: 'button', class: 'main', onclick: () => abrirPainel('parceiro', x._id) }, el('strong', null, x.nome), el('span', { class: 'sub' }, [x.empresa, 'comissão ' + pct(x.comissaoPct)].filter(Boolean).join(' · ')))))), { flush: true, cnt: filhos.length }) : null,
     card('Contato', dl([['Escritório / empresa', p.empresa], ['Telefone', p.telefone ? el('span', null, el('a', { href: 'tel:+55' + p.telefone }, D.fmtTelefone(p.telefone)), ' · ', linkExt(D.linkWhatsApp(p.telefone), 'WhatsApp')) : ''],
-      ['E-mail', p.email], ['Cidade', [p.municipio, p.uf].filter(Boolean).join('/')], ['Comissão padrão', pct(p.comissaoPct)], ['Observações', p.observacoes]])), cardHistorico('parceiros', p._id)));
+      ['E-mail', p.email], ['Cidade', [p.municipio, p.uf].filter(Boolean).join('/')], ['Comissão padrão', pct(p.comissaoPct)], ['Observações', p.observacoes]]))));
+  if (podeHist()) c.lastChild.append(cardHistorico('parceiros', p._id));
 }
 
 // ───────────────────────── itens de lista ─────────────────────────
@@ -3188,8 +3189,9 @@ function restaurarFoco(f) {
   e.focus({ preventScroll: true }); if (f.s && f.s[0] != null) try { e.setSelectionRange(f.s[0], f.s[1]); } catch {}
 }
 // I-7: coleções que cada tela usa (snapshot de outra coleção não redesenha a tela)
-const DEP = { excluidos: ['carteiras'], produtos: ['teses', 'oportunidades'], listas: ['listas', 'listaStatus', 'carteiras'], usuarios: ['usuarios', 'carteiras'], inicio: null, relatorios: null, tarefas: ['tarefasGestor', 'delegacoes', 'empresas', 'oportunidades', 'carteiras'], funil: ['oportunidades', 'empresas', 'parceiros', 'carteiras'], empresas: ['empresas', 'carteiras', 'grupos'],
+const DEP = { produtos: ['teses', 'oportunidades'], listas: ['listas', 'listaStatus', 'carteiras'], usuarios: ['usuarios', 'carteiras'], inicio: null, relatorios: null, tarefas: ['tarefasGestor', 'delegacoes', 'empresas', 'oportunidades', 'carteiras'], funil: ['oportunidades', 'empresas', 'parceiros', 'carteiras'], empresas: ['empresas', 'carteiras', 'grupos'],
   agenda: ['visitas', 'empresas', 'oportunidades', 'carteiras'], parceiros: ['parceiros', 'oportunidades', 'empresas'] };
+DEP.excluidos = ['carteiras'];
 const DEP_HOJE = ['visitas', 'oportunidades', 'empresas', 'carteiras', 'delegacoes'];
 let rafPend = false, mudou = new Set(), forcar = false, esperaMenu = false;
 function selectAberto() { const a = document.activeElement; return a && a.tagName === 'SELECT' && (a.closest('#main') || a.closest('#painel')) ? a : null; }
