@@ -109,7 +109,7 @@ create table if not exists public.listas (
 create table if not exists public.empresas (
   id                 text primary key default gen_random_uuid()::text,
   carteira_id        uuid not null references public.carteiras (id) on delete restrict,
-  cnpj               text not null check (crm_priv.cnpj_valido(cnpj) and cnpj ~ '^\d{14}$'),
+  cnpj               text constraint empresas_cnpj_check check (cnpj is null or (crm_priv.cnpj_valido(cnpj) and cnpj ~ '^\d{14}$')),   -- vazio (null) = lead rápido, ainda sem CNPJ
   cnpj_status        text not null default 'pendente' check (cnpj_status in ('pendente', 'consultado', 'erro', 'invalido', 'nao_encontrado')),
   cnpj_erro          text not null default '' check (length(cnpj_erro) <= 300),
   cnpj_fonte         text not null default '',
@@ -149,6 +149,20 @@ create table if not exists public.empresas (
   constraint empresas_id_carteira unique (id, carteira_id),
   constraint empresas_cnpj_na_carteira unique (carteira_id, cnpj)
 );
+-- Lead rápido: a empresa pode nascer sem CNPJ (null; nunca '' e nunca um número inventado). Nulos não se repetem nas regras de CNPJ único.
+alter table public.empresas alter column cnpj drop not null;
+do $$ begin
+  if (select pg_get_constraintdef(oid) from pg_constraint where conname = 'empresas_cnpj_check' and conrelid = 'public.empresas'::regclass) not ilike '%is null%' then
+    alter table public.empresas drop constraint empresas_cnpj_check;
+    alter table public.empresas add constraint empresas_cnpj_check check (cnpj is null or (crm_priv.cnpj_valido(cnpj) and cnpj ~ '^\d{14}$'));
+  end if;
+end $$;
+alter table public.empresas add column if not exists endereco text not null default '';
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'empresas_endereco_tam') then
+    alter table public.empresas add constraint empresas_endereco_tam check (length(endereco) <= 250);
+  end if;
+end $$;
 -- Um "dono oficial" por CNPJ (substitui o índice cnpjs/ da Fase 1). Quem cadastra o mesmo CNPJ em OUTRA carteira
 -- precisa marcar conflito_cnpj = true (o front pergunta antes). Violação -> o front traduz para conflito_cnpj.
 create unique index if not exists empresas_cnpj_oficial on public.empresas (cnpj) where not conflito_cnpj;
@@ -222,6 +236,15 @@ alter table public.oportunidades add column if not exists motivo_etapa_inicial t
 do $$ begin
   if not exists (select 1 from pg_constraint where conname = 'oportunidades_motivo_etapa_inicial_tam') then
     alter table public.oportunidades add constraint oportunidades_motivo_etapa_inicial_tam check (length(motivo_etapa_inicial) <= 300);
+  end if;
+end $$;
+
+-- Último contato de verdade fora de visita (próxima ação cumprida): data e o que foi feito. É o que tira o negócio de "parado".
+alter table public.oportunidades add column if not exists ultimo_contato_em date;
+alter table public.oportunidades add column if not exists ultimo_contato text not null default '';
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'oportunidades_ultimo_contato_tam') then
+    alter table public.oportunidades add constraint oportunidades_ultimo_contato_tam check (length(ultimo_contato) <= 200);
   end if;
 end $$;
 
@@ -586,6 +609,63 @@ begin
   return 'OK: ' || u.email || ' aprovado como ' || pa.papel || coalesce(' (assumiu a carteira ' || v_old || ')', '');
 end $$;
 revoke all on function crm_priv.aplicar_pre_autorizacao(uuid, boolean) from public, anon, authenticated;
+
+-- =====================================================================================================
+-- LEAD RÁPIDO E VIDA NA RUA
+-- * criar_lead: nome + telefone; cria a empresa SEM CNPJ e a oportunidade numa transação só. Reenviar com o mesmo id não duplica.
+-- * Sem CNPJ não entra em Apresentação, Negociação nem Ganho (gatilho crm_exige_cnpj); informado, o CNPJ não pode mais ser apagado.
+-- =====================================================================================================
+create or replace function crm_priv.tg_oportunidade_exige_cnpj() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if new.ultimo_contato_em > current_date then new.ultimo_contato_em := current_date; end if;
+  if new.etapa in ('apresentacao', 'negociacao', 'ganho')
+     and (tg_op = 'INSERT' or new.etapa is distinct from old.etapa or new.empresa_id is distinct from old.empresa_id)
+     and exists (select 1 from public.empresas e where e.id = new.empresa_id and e.cnpj is null) then
+    perform crm_priv.erro('falta_cnpj', 'Informe o CNPJ da empresa para entrar em Apresentação, Negociação ou Ganho.', '23514');
+  end if;
+  return new;
+end $$;
+drop trigger if exists crm_exige_cnpj on public.oportunidades;
+create trigger crm_exige_cnpj before insert or update of etapa, empresa_id, ultimo_contato_em on public.oportunidades
+  for each row execute function crm_priv.tg_oportunidade_exige_cnpj();
+
+create or replace function crm_priv.tg_empresa_cnpj_fica() returns trigger
+language plpgsql set search_path = '' as $$
+begin
+  perform crm_priv.erro('cnpj_nao_apaga', 'O CNPJ desta empresa não pode ser apagado, só corrigido.', '23514');
+  return new;
+end $$;
+drop trigger if exists crm_cnpj_fica on public.empresas;
+create trigger crm_cnpj_fica before update of cnpj on public.empresas for each row
+  when (old.cnpj is not null and new.cnpj is null) execute function crm_priv.tg_empresa_cnpj_fica();
+revoke all on function crm_priv.tg_oportunidade_exige_cnpj(), crm_priv.tg_empresa_cnpj_fica() from public, anon, authenticated;
+grant execute on function crm_priv.tg_oportunidade_exige_cnpj(), crm_priv.tg_empresa_cnpj_fica() to service_role;
+
+-- p_empresa: {id, carteira_id, nome_fantasia, telefone, contatos, municipio, uf, parceiro_origem_id, data_indicacao, observacoes}; p_dados/p_teses/p_participantes: como em salvar_oportunidade
+create or replace function public.criar_lead(p_empresa jsonb, p_dados jsonb, p_teses jsonb, p_participantes jsonb default '[]'::jsonb) returns jsonb
+language plpgsql security invoker set search_path = '' as $$
+declare v_id text := nullif(p_empresa ->> 'id', ''); v_op text := nullif(p_dados ->> 'id', ''); v_cart uuid := nullif(p_empresa ->> 'carteira_id', '')::uuid; r jsonb;
+begin
+  if not crm_priv.aprovado() then perform crm_priv.erro('sem_acesso', 'Sem acesso.'); end if;
+  if v_id is null or v_op is null then perform crm_priv.erro('validacao', 'Lead sem identificação.', '22023'); end if;
+  if exists (select 1 from public.empresas where id = v_id) then   -- o envio anterior chegou, só a resposta se perdeu
+    r := public.salvar_oportunidade(v_op);
+    return r || jsonb_build_object('empresa', (select to_jsonb(e) from public.empresas e where e.id = v_id));
+  end if;
+  if btrim(coalesce(p_empresa ->> 'nome_fantasia', '')) = '' then perform crm_priv.erro('validacao', 'Informe o nome.', '23514'); end if;
+  if length(regexp_replace(coalesce(p_empresa ->> 'telefone', ''), '\D', '', 'g')) < 10 then perform crm_priv.erro('validacao', 'Informe o telefone com DDD.', '23514'); end if;
+  if coalesce(p_dados ->> 'etapa', 'prospeccao') <> 'prospeccao' then perform crm_priv.erro('validacao', 'O lead começa em Prospecção.', '23514'); end if;
+  insert into public.empresas (id, carteira_id, cnpj, nome_fantasia, telefone, contatos, municipio, uf, parceiro_origem_id, data_indicacao, observacoes)
+  values (v_id, v_cart, null, btrim(p_empresa ->> 'nome_fantasia'), regexp_replace(p_empresa ->> 'telefone', '\D', '', 'g'), coalesce(p_empresa -> 'contatos', '[]'::jsonb),
+    coalesce(p_empresa ->> 'municipio', ''), coalesce(p_empresa ->> 'uf', ''), nullif(p_empresa ->> 'parceiro_origem_id', ''), nullif(p_empresa ->> 'data_indicacao', '')::date,
+    coalesce(p_empresa ->> 'observacoes', ''));
+  r := public.salvar_oportunidade(null, p_dados || jsonb_build_object('empresa_id', v_id), p_teses, p_participantes);
+  return r || jsonb_build_object('empresa', (select to_jsonb(e) from public.empresas e where e.id = v_id));
+end $$;
+revoke all on function public.criar_lead(jsonb, jsonb, jsonb, jsonb) from public, anon;
+grant execute on function public.criar_lead(jsonb, jsonb, jsonb, jsonb) to authenticated, service_role;
+
 
 -- Novo usuário do Auth -> perfil aguardando aprovação (ninguém vira gestor sozinho), salvo pré-autorizado.
 create or replace function crm_priv.tg_auth_usuario() returns trigger
@@ -987,7 +1067,9 @@ end $$;
 
 -- Distribui CNPJs da lista para a carteira de um executivo. Cada CNPJ é atômico (empresa + oportunidade em
 -- Prospecção + status) e erros de um não desfazem os outros. Pula: já distribuída, descartada, já em carteira.
-create or replace function public.distribuir_da_lista(p_lista text, p_cnpjs text[], p_carteira uuid, p_tese text default 'Revisão geral') returns jsonb
+-- p_prazo (opcional): até quando fazer o primeiro contato; vira a próxima ação de cada oportunidade.
+drop function if exists public.distribuir_da_lista(text, text[], uuid, text);   -- a de baixo atende também quem chama sem o prazo
+create or replace function public.distribuir_da_lista(p_lista text, p_cnpjs text[], p_carteira uuid, p_tese text default 'Revisão geral', p_prazo date default null) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare v_cnpj text; st record; it public.listas_empresas; l public.listas; v_emp text; v_op text; v_reg text; v_nome text;
   criadas jsonb := '[]'::jsonb; puladas jsonb := '[]'::jsonb; e record; v_tese record;
@@ -998,6 +1080,7 @@ begin
   if not exists (select 1 from public.carteiras where id = p_carteira and ativo) then perform crm_priv.erro('carteira_invalida', 'Escolha o executivo.', '22023'); end if;
   select * into v_tese from public.teses where (id = p_tese or lower(nome) = lower(btrim(coalesce(p_tese, '')))) and ativo order by (id = p_tese) desc limit 1;
   if not found then perform crm_priv.erro('tese_invalida', 'Tese inválida ou desativada.', '22023'); end if;
+  if p_prazo < current_date - 1 then perform crm_priv.erro('prazo_passado', 'O prazo do primeiro contato não pode ser uma data que já passou.', '22023'); end if;
   if coalesce(array_length(p_cnpjs, 1), 0) > 500 then perform crm_priv.erro('lote_grande', 'No máximo 500 CNPJs por chamada.', '22023'); end if;
   perform pg_advisory_xact_lock(hashtext('crm_lista:' || p_lista));
   for v_cnpj in select distinct regexp_replace(x, '\D', '', 'g') from unnest(coalesce(p_cnpjs, '{}')) x loop
@@ -1024,8 +1107,9 @@ begin
         case when lower(it.email) ~ '^[^\s@]+@[^\s@]+\.[^\s@]+$' then left(lower(it.email), 120) else '' end,
         v_reg, it.ano_regime, v_reg = 'Simples Nacional', v_reg = 'MEI', left(it.matriz_filial, 10), p_lista, left(l.nome, 120))
       returning id into v_emp;
-      insert into public.oportunidades (carteira_id, empresa_id, titulo, etapa, probabilidade)
-      values (p_carteira, v_emp, left(v_tese.nome || ' – ' || coalesce(nullif(it.nome_fantasia, ''), v_nome), 120), 'prospeccao', 5)
+      insert into public.oportunidades (carteira_id, empresa_id, titulo, etapa, probabilidade, proxima_acao, proxima_acao_data)
+      values (p_carteira, v_emp, left(v_tese.nome || ' – ' || coalesce(nullif(it.nome_fantasia, ''), v_nome), 120), 'prospeccao', 5,
+        case when p_prazo is null then '' else 'Fazer o primeiro contato' end, p_prazo)
       returning id into v_op;
       insert into public.oportunidade_teses (oportunidade_id, carteira_id, tese_id) values (v_op, p_carteira, v_tese.id);
       insert into public.listas_status (lista_id, cnpj, status, carteira_id, empresa_id, por)
@@ -1218,13 +1302,13 @@ $$;
 -- permissões das RPC: só usuários logados (cada função confere o papel)
 revoke all on function public.aprovar_usuario(uuid, text), public.definir_papel(uuid, text), public.desativar_usuario(uuid, boolean),
   public.checar_conflito_cnpj(text, text, uuid), public.transferir_empresa(text, uuid), public.recalcular_lista(text),
-  public.distribuir_da_lista(text, text[], uuid, text), public.descartar_da_lista(text, text[], text), public.reativar_da_lista(text, text[]),
+  public.distribuir_da_lista(text, text[], uuid, text, date), public.descartar_da_lista(text, text[], text), public.reativar_da_lista(text, text[]),
   public.municipios_lista(text), public.indicadores_lista(text), public.indicadores_carteiras(int, int),
   public.buscar_lista(text, text, text, text[], text, text, text, text, text, int, int),
   public.cobrar_delegacao(text, text), public.alteracoes_assistente(uuid, boolean, int), public.marcar_alteracoes_vistas(bigint) from public, anon;
 grant execute on function public.aprovar_usuario(uuid, text), public.definir_papel(uuid, text), public.desativar_usuario(uuid, boolean),
   public.checar_conflito_cnpj(text, text, uuid), public.transferir_empresa(text, uuid), public.recalcular_lista(text),
-  public.distribuir_da_lista(text, text[], uuid, text), public.descartar_da_lista(text, text[], text), public.reativar_da_lista(text, text[]),
+  public.distribuir_da_lista(text, text[], uuid, text, date), public.descartar_da_lista(text, text[], text), public.reativar_da_lista(text, text[]),
   public.municipios_lista(text), public.indicadores_lista(text), public.indicadores_carteiras(int, int),
   public.buscar_lista(text, text, text, text[], text, text, text, text, text, int, int),
   public.cobrar_delegacao(text, text), public.alteracoes_assistente(uuid, boolean, int), public.marcar_alteracoes_vistas(bigint) to authenticated, service_role;
@@ -1615,7 +1699,8 @@ create or replace function public.salvar_oportunidade(p_id text, p_dados jsonb d
 language plpgsql security invoker set search_path = '' as $$
 declare
   permitidos text[] := array['empresa_id', 'titulo', 'etapa', 'probabilidade', 'previsao_fechamento', 'proposta_link', 'proposta_valor',
-    'data_fechamento', 'data_perda', 'motivo_perda', 'motivo_perda_texto', 'proxima_acao', 'proxima_acao_data', 'observacoes', 'motivo_etapa_inicial'];
+    'data_fechamento', 'data_perda', 'motivo_perda', 'motivo_perda_texto', 'proxima_acao', 'proxima_acao_data', 'observacoes', 'motivo_etapa_inicial',
+    'ultimo_contato_em', 'ultimo_contato'];
   d jsonb := coalesce(p_dados, '{}'::jsonb); cols text; v_id text := p_id; v_cart uuid; v_novo boolean := p_id is null; n int;
   ids text[]; chaves text[];
 begin
@@ -1811,6 +1896,9 @@ begin
       v_nome := crm_priv.lista_do_cnpj(new.origem_lista_id, new.cnpj);
       if v_nome is null then new.origem_lista_id := null; new.origem_lista_nome := ''; else new.origem_lista_nome := left(v_nome, 120); end if;
     end if;
+  elsif old.cnpj is null and new.cnpj is not null and old.origem_lista_id is null and new.origem_lista_id is not null then   -- lead que ganhou CNPJ: vale como cadastro novo
+    v_nome := crm_priv.lista_do_cnpj(new.origem_lista_id, new.cnpj);
+    if v_nome is null then new.origem_lista_id := null; new.origem_lista_nome := ''; else new.origem_lista_nome := left(v_nome, 120); end if;
   elsif current_user = 'authenticated' then   -- a origem não muda depois (a exclusão da lista, pela FK, continua valendo)
     new.origem_lista_id := old.origem_lista_id; new.origem_lista_nome := old.origem_lista_nome;
   end if;
@@ -1833,6 +1921,9 @@ create trigger crm_empresa_origem before insert or update of origem_lista_id, or
   for each row execute function crm_priv.tg_empresa_origem();
 drop trigger if exists crm_empresa_lista_status on public.empresas;
 create trigger crm_empresa_lista_status after insert on public.empresas for each row execute function crm_priv.tg_empresa_lista_status();
+drop trigger if exists crm_empresa_lista_status_cnpj on public.empresas;
+create trigger crm_empresa_lista_status_cnpj after update of cnpj on public.empresas for each row
+  when (old.cnpj is null and new.cnpj is not null) execute function crm_priv.tg_empresa_lista_status();
 
 -- ----------------------------------------------------------------------------- importação de listas (tela do gestor ou chave de serviço)
 -- Trava de espaço: o plano grátis do Supabase tem 500 MB e, se encher, o CRM inteiro fica só leitura. Mudou de plano? Troque o número.
@@ -2305,6 +2396,9 @@ begin
   p_empresas := coalesce(p_empresas, '{}');
   if exists (select 1 from unnest(p_empresas) x left join public.empresas e on e.id = x where e.id is null or not crm_priv.pode_operar(e.carteira_id)) then
     perform crm_priv.erro('grupo_carteira', 'Você só pode juntar empresas da sua carteira.');
+  end if;
+  if exists (select 1 from public.empresas e where e.id = any (p_empresas) and e.cnpj is null) then
+    perform crm_priv.erro('falta_cnpj', 'Informe o CNPJ da empresa antes de colocar no grupo.', '23514');
   end if;
   if v_id is null then
     if cardinality(p_empresas) = 0 then perform crm_priv.erro('grupo_vazio', 'Escolha as empresas do grupo.', '22023'); end if;
