@@ -42,7 +42,8 @@ svg.i{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-widt
 .side-search:hover{border-color:var(--mut2)}
 .side-search .lb{margin-right:auto}
 kbd{font:500 12px/1 Inter,system-ui,sans-serif;color:var(--mut);border:1px solid var(--line);border-radius:5px;padding:3px 5px;background:var(--surf)}
-.nav{display:flex;flex-direction:column;gap:2px}
+.nav{display:flex;flex-direction:column;gap:2px;flex:0 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain}
+.side>:not(.nav),.nav a{flex-shrink:0}   /* tela baixa: só a lista de seções rola; o usuário e o "Sair" ficam sempre à vista */
 .nav a{display:flex;align-items:center;gap:10px;padding:8px 10px;min-height:40px;border-radius:var(--r-sm);color:var(--mut);text-decoration:none;font-weight:500}
 .nav a:hover{background:var(--line2);color:var(--ink)}
 .nav a[aria-current=page]{background:var(--pri-soft);color:var(--pri)}
@@ -801,3 +802,5 @@ body.off .sem-net{display:flex;align-items:center;gap:8px;flex:1 1 100%;padding:
   .item .ia:has(>.rua){flex:1 1 100%}
   .grid.lead{gap:10px 12px}
 }
+@media (max-height:860px) and (min-width:761px){.side .logo{margin-bottom:48px}.nav{gap:0}.nav a{min-height:34px;padding:5px 10px}.side-foot{gap:6px;padding-top:8px}}   /* notebook: menu inteiro cabe na tela */
+@media (max-height:700px) and (min-width:761px){.side{padding-top:10px;gap:4px}.nav a{min-height:28px;padding:2px 10px}.nav{scrollbar-width:thin}.side-foot{gap:2px;padding-top:4px}}
