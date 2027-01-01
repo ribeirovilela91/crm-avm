@@ -14,7 +14,7 @@ import {
 
 {
 // ───────────────────────── estado da tela ─────────────────────────
-const ROTAS = ['inicio', 'agenda', 'funil', 'empresas', 'parceiros', 'relatorios', 'tarefas', 'listas', 'produtos', 'usuarios'];
+const ROTAS = ['inicio', 'agenda', 'funil', 'empresas', 'parceiros', 'relatorios', 'tarefas', 'listas', 'produtos', 'usuarios', 'excluidos'];
 const ALIAS = { hoje: 'inicio', visitas: 'agenda' }; // hashes da v1 continuam funcionando
 const hoje0 = D.hojeISO();
 const S = {
@@ -1312,18 +1312,11 @@ async function excluir(tipo, id) {
   if (!podeEscrever()) return aviso('Excluir', msgBloq());
   if (!podeExcl()) return aviso('Excluir', MSG_ALCADA.excluir);
   const nomes = { empresa: () => D.nomeEmpresa(empresa(id) || {}), oportunidade: () => oport(id)?.titulo || 'oportunidade', visita: () => 'visita de ' + dt(visita(id)?.data), parceiro: () => parceiro(id)?.nome || 'parceiro' };
+  if (tipo === 'empresa') return excluirEmpresaUi(id);
   const ok = await confirmar('Excluir', `Excluir "${nomes[tipo]()}"? Esta ação não pode ser desfeita.`, { ok: 'Excluir', perigo: true });
   if (!ok) return;
   try {
-    if (tipo === 'empresa') {
-      try { await D.excluirEmpresa(id); }
-      catch (e) {
-        if (e?.code !== 'tem_vinculos') throw e;
-        const nO = e.extra?.oportunidades ?? 0, nV = e.extra?.visitas ?? 0;
-        if (!await confirmar('Excluir vínculos', `Excluir também ${plural(nO, 'oportunidade', 'oportunidades')} e ${plural(nV, 'visita', 'visitas')}?`, { ok: 'Excluir tudo', perigo: true })) return;
-        await D.excluirEmpresa(id, { cascata: true });
-      }
-    } else if (tipo === 'parceiro') {
+    if (tipo === 'parceiro') {
       try { await D.excluirParceiro(id); }
       catch (e) {
         if (e?.code !== 'tem_vinculos') throw e;
@@ -1334,6 +1327,25 @@ async function excluir(tipo, id) {
     } else if (tipo === 'oportunidade') await D.excluirOportunidade(id);
     else if (tipo === 'visita') await D.excluirVisita(id);
     toast('Excluído');
+    if (S.painel?.id === id) fecharPainel();
+  } catch (e) { aviso('Não foi possível excluir', msgErro(e)); }
+}
+// empresa: o banco conta o que sairia junto; uma confirmação mostra tudo; a exclusão é uma transação só
+async function excluirEmpresaUi(id) {
+  let r;
+  try { r = await D.resumoExclusaoEmpresa(id); } catch (e) { return aviso('Não foi possível excluir', msgErro(e)); }
+  const nO = Number(r.oportunidades) || 0, nV = Number(r.visitas) || 0, nT = Number(r.tarefas) || 0, bl = (...c) => el('span', { class: 'bloco' }, ...c);
+  if (!dono() && nO + nV + nT > 0) return aviso('Só o gestor exclui esta empresa', `Ela tem ${[nO ? plural(nO, 'oportunidade', 'oportunidades') : '', nV ? plural(nV, 'visita', 'visitas') : '', nT ? plural(nT, 'tarefa', 'tarefas') : ''].filter(Boolean).join(', ')}. Peça ao gestor.`);
+  const ok = await confirmar('Excluir empresa', [bl('Excluir ', el('b', null, r.nome || D.nomeEmpresa(empresa(id) || {})), '?'),
+    nO || nV ? bl('Serão apagadas junto: ', el('b', null, [nO ? plural(nO, 'oportunidade', 'oportunidades') : '', nV ? plural(nV, 'visita', 'visitas') : ''].filter(Boolean).join(' e ')), '.') : bl('Ela não tem oportunidades nem visitas.'),
+    nO ? bl((r.titulos || []).join('; ') + (nO > (r.titulos || []).length ? '…' : '') + '.') : null,
+    Number(r.ganhas) ? bl(el('b', { class: 'venc' }, `Atenção: ${plural(Number(r.ganhas), 'contrato fechado', 'contratos fechados')}. Sai dos relatórios.`)) : null,
+    nT ? bl(`${plural(nT, 'tarefa continua', 'tarefas continuam')}, sem a empresa.`) : null,
+    bl(dono() ? 'Dá para recuperar em até 90 dias: menu do usuário › Empresas excluídas.' : 'Se precisar de volta, o gestor recupera em até 90 dias.')], { ok: nO || nV ? 'Excluir tudo' : 'Excluir', perigo: true });
+  if (!ok) return;
+  try {
+    await D.excluirEmpresa(id, { confere: { oportunidades: nO, visitas: nV } });
+    toast('Empresa excluída'); S.exc = null;
     if (S.painel?.id === id) fecharPainel();
   } catch (e) { aviso('Não foi possível excluir', msgErro(e)); }
 }
@@ -1534,7 +1546,7 @@ function detEmpresa(e, c) {
     el('div', { class: 'rs' }, [e.razaoSocial && e.razaoSocial !== e.nomeFantasia ? e.razaoSocial : '', 'CNPJ ' + D.fmtCnpj(e.cnpj)].filter(Boolean).join(' · '), ' · ',
       el('a', { href: links.minhaReceita, target: '_blank', rel: 'noopener' }, 'Abrir cartão CNPJ'), ' · ', el('a', { href: links.receita, target: '_blank', rel: 'noopener' }, 'Receita Federal')),
     tags, meta, acoes,
-    abas([['resumo', 'Resumo'], ['oportunidades', 'Oportunidades', ops.length], ['visitas', 'Visitas', vs.length], ['contatos', 'Contatos', (e.contatos || []).length], ['receita', 'Dados da Receita']],
+    abas([['resumo', 'Resumo'], ['oportunidades', 'Oportunidades', ops.length], ['visitas', 'Visitas', vs.length], ['contatos', 'Contatos', (e.contatos || []).length], ['receita', 'Dados da Receita'], podeHist() ? ['alteracoes', 'Alterações'] : null].filter(Boolean),
       aba, k => { S.painel.aba = k; renderPainel(); }));
   const body = el('div', { class: 'fbody' });
   const abertas = ops.filter(o => etapa(o.etapa).aberta !== false && o.etapa !== 'ganho' && o.etapa !== 'perdido');
@@ -1583,6 +1595,8 @@ function detEmpresa(e, c) {
     body.append(card(null, vs.length ? el('div', { class: 'lista' }, vs.map(itemVisitaObj)) : vazioBonito('Nenhuma visita', 'Agende a primeira visita.', { icone: 'cal', neutro: true }), { flush: true }));
   } else if (aba === 'contatos') {
     body.append(card(null, listaContatos));
+  } else if (aba === 'alteracoes' && podeHist()) {
+    body.append(cardHistorico('empresas', e._id, true));
   } else {
     body.append(card('Cartão CNPJ (Receita Federal)', dadosReceita, { extra: el('a', { class: 'btn sm', href: links.minhaReceita, target: '_blank', rel: 'noopener' }, ico('ext'), 'Ver cartão') }));
   }
@@ -1640,7 +1654,7 @@ function detOport(o, c) {
     o.motivoEtapaInicial ? ['Criada nesta etapa porque', o.motivoEtapaInicial] : null, ['Observações', o.observacoes]]);
   const vs = ST().visitas.filter(v => v.oportunidadeId === o._id);
   const evs = [...eventosOport(o).map(x => ({ ...x, onClick: null })), ...vs.map(eventoVisita)];
-  c.append(head, el('div', { class: 'fbody' }, minis, card('Detalhes', info), card('Histórico', linhaTempo(evs), { cnt: evs.length })));
+  c.append(head, el('div', { class: 'fbody' }, minis, card('Detalhes', info), card('Histórico', linhaTempo(evs), { cnt: evs.length }), cardHistorico('oportunidades', o._id)));
 }
 function alertasOp(o) {
   const et = etapa(o.etapa); const h = D.hojeISO(); const out = [];
@@ -1712,7 +1726,7 @@ function detParceiro(p, c) {
     filhos.length ? card('Subparceiros ligados', el('div', { class: 'lista' }, filhos.map(x => el('div', { class: 'item' },
       el('button', { type: 'button', class: 'main', onclick: () => abrirPainel('parceiro', x._id) }, el('strong', null, x.nome), el('span', { class: 'sub' }, [x.empresa, 'comissão ' + pct(x.comissaoPct)].filter(Boolean).join(' · ')))))), { flush: true, cnt: filhos.length }) : null,
     card('Contato', dl([['Escritório / empresa', p.empresa], ['Telefone', p.telefone ? el('span', null, el('a', { href: 'tel:+55' + p.telefone }, D.fmtTelefone(p.telefone)), ' · ', linkExt(D.linkWhatsApp(p.telefone), 'WhatsApp')) : ''],
-      ['E-mail', p.email], ['Cidade', [p.municipio, p.uf].filter(Boolean).join('/')], ['Comissão padrão', pct(p.comissaoPct)], ['Observações', p.observacoes]]))));
+      ['E-mail', p.email], ['Cidade', [p.municipio, p.uf].filter(Boolean).join('/')], ['Comissão padrão', pct(p.comissaoPct)], ['Observações', p.observacoes]])), cardHistorico('parceiros', p._id)));
 }
 
 // ───────────────────────── itens de lista ─────────────────────────
@@ -1939,6 +1953,101 @@ function itemAlteracao(a, { comCarteira = false } = {}) {
     el('button', { type: 'button', class: 'main', onclick: () => abrirAlt(a) },
       el('strong', null, `${(a.porNome || 'Assistente').split(' ')[0]} ${acao} ${ROT_TAB_ALT[a.tabela] || a.tabela}: ${nomeRegistroAlt(a)}`),
       el('span', { class: 'sub' }, [quando, det, comCarteira && a.carteira ? nomeExec(a.carteira) : ''].filter(Boolean).join(' · '))));
+}
+// ───────── histórico de alterações (gestor): quem, quando, campo, de → para, voltar ─────────
+const podeHist = () => dono() && !S.demo && typeof D.historicoRegistro === 'function';
+const ROT_HIST = { ...ROT_CAMPO, carteiraId: 'carteira', situacao: 'situação', cnae: 'CNAE', cnaeDescricao: 'descrição do CNAE', porte: 'porte', naturezaJuridica: 'natureza jurídica', anoRegime: 'ano do regime',
+  regimeEcf: 'regime ECF', anoEcf: 'ano ECF', simples: 'Simples Nacional', mei: 'MEI', socios: 'sócios', dataIndicacao: 'data da indicação', conflitoCnpj: 'conflito de CNPJ', matrizFilial: 'matriz/filial',
+  propostaLink: 'link da proposta', propostaValor: 'valor da proposta', dataFechamento: 'data do fechamento', dataPerda: 'data da perda', motivoPerdaTexto: 'descrição da perda', empresaId: 'empresa', oportunidadeId: 'oportunidade',
+  tipo: 'tipo', local: 'local', proximoPassoData: 'data do próximo passo', reagendadaPara: 'reagendada para', nome: 'nome', categoria: 'categoria', parceiroPaiId: 'parceiro principal', empresa: 'escritório/empresa', ativo: 'ativo',
+  descricao: 'descrição', prioridade: 'prioridade', comentarioConclusao: 'comentário da conclusão', honorarioPct: '% honorário', honorarioManual: 'honorário digitado à mão', observacao: 'observação', origemListaId: 'lista de origem', origemListaNome: 'lista de origem' };
+const MOEDA_HIST = new Set(['creditoEstimado', 'honorarioEstimado', 'valorMensal', 'propostaValor']), PCT_HIST = new Set(['honorarioPct', 'comissaoPct', 'probabilidade']);
+function valorHist(k, v) {
+  if (v === null || v === undefined || v === '' || (Array.isArray(v) && !v.length)) return '(vazio)';
+  if (typeof v === 'boolean') return v ? 'sim' : 'não';
+  if (MOEDA_HIST.has(k)) return brl(Number(v));
+  if (PCT_HIST.has(k)) return pct(Number(v));
+  if (k === 'etapa') return etapa(v).nome;
+  if (k === 'carteiraId') return nomeExec(v);
+  if (k === 'teseId') return produto(v)?.nome || String(v);
+  if (k === 'empresaId') return nomeEmp(v);
+  if (k === 'oportunidadeId') return oport(v)?.titulo || oport(v)?.tese || '(oportunidade)';
+  if (['parceiroId', 'parceiroOrigemId', 'parceiroPaiId'].includes(k)) return nomeParc(v) || '(removido)';
+  if (k === 'telefone') return D.fmtTelefone(v);
+  if (k === 'cnpj') return D.fmtCnpj(v);
+  if (k === 'contatos') return v.map(c => [c.nome, c.cargo, c.telefone ? D.fmtTelefone(c.telefone) : '', c.email].filter(Boolean).join(', ')).join('; ');
+  if (Array.isArray(v)) return v.map(x => typeof x === 'object' ? Object.values(x).join(' ') : x).join('; ');
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return D.fmtData(v);
+  return String(v);
+}
+function textoHist(t) {   // texto longo: começa cortado, abre no toque
+  if (t.length <= 140) return el('span', { class: 'hv' }, t);
+  const sp = el('span', { class: 'hv' }, t.slice(0, 140) + '… '), b = lk('ver tudo', () => { sp.textContent = t; b.remove(); });
+  return el('span', null, sp, b);
+}
+const quandoHist = em => D.fmtData(D.isoParaDia(em)) + ' ' + new Date(em).toTimeString().slice(0, 5);
+function cardHistorico(tab, id, aberto = false) {
+  if (!podeHist()) return null;
+  const ch = tab + '|' + id, H = S.hist?.ch === ch ? S.hist : (S.hist = { ch, itens: null, erro: '', lendo: false, max: 20 });
+  const ler = () => { if (H.lendo) return; H.lendo = true; H.erro = ''; D.historicoRegistro(tab, id, { limite: 200 }).then(r => { H.itens = r; }).catch(e => { H.erro = msgErro(e); }).finally(() => { H.lendo = false; if (S.hist === H) renderPainel(); }); };
+  if (aberto && !H.itens && !H.erro) ler();
+  const voltar = async (h, k) => {
+    if (!podeEscrever()) return aviso('Voltar', msgBloq());
+    if (!await confirmar('Voltar este valor', [el('span', { class: 'bloco' }, `O campo "${ROT_HIST[k] || k}" volta a ser:`), el('b', { class: 'bloco hv' }, valorHist(k, h.antes[k]))], { ok: 'Voltar este valor' })) return;
+    try { await D.voltarValor(h.id, k); }
+    catch (e) {
+      if (e?.extra?.motivo !== 'valor_mudou') return aviso('Não foi possível voltar', msgErro(e));
+      if (!await confirmar('O campo mudou de novo depois', 'Este campo foi alterado outra vez depois desta mudança. Voltar mesmo assim para o valor antigo?', { ok: 'Voltar mesmo assim', perigo: true })) return;
+      try { await D.voltarValor(h.id, k, { forcar: true }); } catch (x) { return aviso('Não foi possível voltar', msgErro(x)); }
+    }
+    toast('Valor voltou'); ler();
+  };
+  const item = h => {
+    const prod = h.tabela === 'oportunidade_teses' ? h.antes.teseId || D.STORE.oportunidades.flatMap(o => o.itens || []).find(i => i._id === h.registroId)?.teseId : '';
+    const nome = prod ? valorHist('teseId', prod) : h.antes.titulo || oport(h.registroId)?.titulo || tarefa(h.registroId)?.titulo || (visita(h.registroId) ? 'de ' + dt(visita(h.registroId).data) : '');
+    const oQue = tab === h.tabela && h.registroId === id ? '' : [ROT_TAB_ALT[h.tabela] || h.tabela, nome].filter(Boolean).join(' ');
+    const acao = h.acao === 'excluir' ? 'excluiu ' + (oQue || 'o registro') : h.acao === 'restaurar' ? 'restaurou a empresa excluída' : 'alterou' + (oQue ? ' ' + oQue : '');
+    return el('div', { class: 'hist', 'data-id': String(h.id) }, el('div', { class: 'hq' }, el('b', null, h.porNome || 'Sistema'), ' ' + acao, el('span', { class: 'sub' }, ' · ' + quandoHist(h.em))),
+      h.acao !== 'editar' ? null : Object.keys(h.antes).map(k => el('div', { class: 'hc' }, el('div', { class: 'ht' }, el('span', { class: 'hk' }, ROT_HIST[k] || k), ': ', textoHist(valorHist(k, h.antes[k])), ' → ', textoHist(valorHist(k, h.depois[k]))),
+        h.volta.includes(k) ? btn('Voltar este valor', () => voltar(h, k), 'sm ghost w') : null)));
+  };
+  const corpo = H.erro ? el('div', { class: 'geral', role: 'alert' }, H.erro)
+    : !H.itens ? (H.lendo ? el('p', { class: 'vazio' }, 'Carregando…') : btn('Ver alterações', () => { ler(); renderPainel(); }, 'sm'))
+    : H.itens.length ? el('div', null, H.itens.slice(0, H.max).map(item), H.itens.length > H.max ? btn('Mostrar mais', () => { H.max += 40; renderPainel(); }, 'sm ghost') : null)
+    : el('p', { class: 'vazio' }, 'Nenhuma alteração registrada.');
+  return card('Histórico de alterações', el('div', null, corpo, H.itens ? el('p', { class: 'dica' }, 'Edições ficam guardadas por 180 dias. Só o gestor vê.') : null), { cls: 'card-hist', cnt: H.itens?.length || null, extra: H.itens ? btn('Atualizar', () => ler(), 'sm ghost') : null });
+}
+
+// ───────── empresas excluídas (gestor) ─────────
+function telaExcluidos() {
+  const X = S.exc || (S.exc = { itens: null, erro: '', lendo: false });
+  if (!X.itens && !X.erro && !X.lendo) {
+    X.lendo = true;
+    D.listarExcluidas().then(r => { X.itens = r; }).catch(e => { X.erro = msgErro(e); }).finally(() => { X.lendo = false; if (S.rota === 'excluidos' && S.exc === X) render(); });
+  }
+  const restaurar = async x => {
+    if (!podeEscrever()) return aviso('Restaurar', msgBloq());
+    let cart = null, escolha = null;
+    if (!x.carteiraExiste) escolha = el('select', { id: 'exc-cart', 'aria-label': 'Carteira de destino' }, opcoes(carteirasAtivas().map(c => [c.uid, c.nome]), '', 'Escolha a carteira…'));
+    const texto = [el('span', { class: 'bloco' }, 'Restaurar ', el('b', null, x.nome), x.oportunidades || x.visitas ? ` com ${plural(x.oportunidades, 'oportunidade', 'oportunidades')} e ${plural(x.visitas, 'visita', 'visitas')}` : '', '?'),
+      x.carteiraExiste ? el('span', { class: 'bloco' }, 'Volta para a carteira de ' + (x.carteiraNome || 'origem') + '.') : el('span', { class: 'bloco' }, 'A carteira antiga não existe mais. Para qual vai?', escolha),
+      x.cnpjEm ? el('span', { class: 'bloco venc' }, `O CNPJ já foi cadastrado de novo (carteira de ${x.cnpjEm}).`) : null];
+    if (!await confirmar('Restaurar empresa', texto, { ok: 'Restaurar' })) return;
+    if (escolha) { cart = escolha.value; if (!cart) return aviso('Restaurar', 'Escolha a carteira de destino.'); }
+    try {
+      const r = await D.restaurarEmpresa(x.id, { carteira: cart }); S.exc = null; render();
+      if (r.avisos.length) aviso('Empresa restaurada', r.avisos.join(' ')); else toast('Empresa restaurada');
+      abrirPainel('empresa', r.empresaId);
+    } catch (e) { aviso('Não foi possível restaurar', msgErro(e)); }
+  };
+  const linha = x => el('div', { class: 'item exc', 'data-id': String(x.id) },
+    el('div', { class: 'main', style: { cursor: 'default' } }, el('strong', null, x.nome), el('span', { class: 'sub' }, [D.fmtCnpj(x.cnpj || ''), [x.municipio, x.uf].filter(Boolean).join('/'), x.carteiraExiste ? 'carteira de ' + x.carteiraNome : ''].filter(Boolean).join(' · ')),
+      el('span', { class: 'sub' }, `Excluída por ${x.porNome || 'sistema'} em ${quandoHist(x.em)}` + (x.oportunidades || x.visitas ? ` · ${plural(x.oportunidades, 'oportunidade', 'oportunidades')} e ${plural(x.visitas, 'visita', 'visitas')}` : ' · sem vínculos'))),
+    el('div', { class: 'ia' }, btn('Restaurar', () => restaurar(x), 'sm pri w')));
+  return el('div', null, el('div', { class: 'phead' }, el('div', { class: 'tt' }, el('h1', null, 'Empresas excluídas'), el('div', { class: 'sub' }, 'Últimos 90 dias. Restaurar traz de volta a empresa com as oportunidades e visitas apagadas junto.')),
+    el('div', { class: 'acts' }, btn('Atualizar', () => { S.exc = null; render(); }, 'ghost'))),
+    X.erro ? el('div', { class: 'geral', role: 'alert' }, X.erro) : !X.itens ? el('p', { class: 'vazio' }, 'Carregando…')
+      : X.itens.length ? el('div', { class: 'card' }, el('div', { class: 'lista' }, X.itens.map(linha))) : el('div', { class: 'card' }, vazioBonito('Nenhuma empresa excluída', 'Nada foi excluído nos últimos 90 dias.', { icone: 'check', neutro: true })));
 }
 function blocoAlteracoes() {
   if (S.demo || assistente() || !me()) return null;
@@ -2406,7 +2515,7 @@ function telaProdutos() {
     : el('div', { class: 'card' }, vazioBonito(vz('Nenhum produto', 'teses'), pode ? 'Cadastre o primeiro produto.' : 'O gestor cadastra os produtos.', { icone: 'moeda', neutro: true })),
     !pode && !S.demo ? el('p', { class: 'dica' }, 'Consulta: só o gestor cadastra e altera produtos.') : null);
 }
-const TELAS = { produtos: telaProdutos, listas: () => telaListas(), usuarios: () => telaUsuarios(), tarefas: telaTarefas, inicio: telaInicio, funil: telaFunil, empresas: telaEmpresas, agenda: telaAgenda, parceiros: telaParceiros, relatorios: telaRelatorios };
+const TELAS = { excluidos: () => telaExcluidos(), produtos: telaProdutos, listas: () => telaListas(), usuarios: () => telaUsuarios(), tarefas: telaTarefas, inicio: telaInicio, funil: telaFunil, empresas: telaEmpresas, agenda: telaAgenda, parceiros: telaParceiros, relatorios: telaRelatorios };
 
 
 // ───────────────────────── TAREFAS DELEGADAS (gestor/assistente delegam; executivo conclui) ─────────────────────────
@@ -3079,7 +3188,7 @@ function restaurarFoco(f) {
   e.focus({ preventScroll: true }); if (f.s && f.s[0] != null) try { e.setSelectionRange(f.s[0], f.s[1]); } catch {}
 }
 // I-7: coleções que cada tela usa (snapshot de outra coleção não redesenha a tela)
-const DEP = { produtos: ['teses', 'oportunidades'], listas: ['listas', 'listaStatus', 'carteiras'], usuarios: ['usuarios', 'carteiras'], inicio: null, relatorios: null, tarefas: ['tarefasGestor', 'delegacoes', 'empresas', 'oportunidades', 'carteiras'], funil: ['oportunidades', 'empresas', 'parceiros', 'carteiras'], empresas: ['empresas', 'carteiras', 'grupos'],
+const DEP = { excluidos: ['carteiras'], produtos: ['teses', 'oportunidades'], listas: ['listas', 'listaStatus', 'carteiras'], usuarios: ['usuarios', 'carteiras'], inicio: null, relatorios: null, tarefas: ['tarefasGestor', 'delegacoes', 'empresas', 'oportunidades', 'carteiras'], funil: ['oportunidades', 'empresas', 'parceiros', 'carteiras'], empresas: ['empresas', 'carteiras', 'grupos'],
   agenda: ['visitas', 'empresas', 'oportunidades', 'carteiras'], parceiros: ['parceiros', 'oportunidades', 'empresas'] };
 const DEP_HOJE = ['visitas', 'oportunidades', 'empresas', 'carteiras', 'delegacoes'];
 let rafPend = false, mudou = new Set(), forcar = false, esperaMenu = false;
@@ -3129,6 +3238,7 @@ function render(viaAgenda = false) {
   const kbs = $('.kanban', main)?.scrollLeft || 0;
   let tela;
   if ((S.rota === 'listas' || S.rota === 'usuarios') && !gestor()) S.rota = 'inicio';
+  if (S.rota === 'excluidos' && !podeHist()) S.rota = 'inicio';
   try { tela = TELAS[S.rota](); }
   catch (e) { console.error(e); tela = el('div', { class: 'load', role: 'alert' }, el('p', null, 'Não foi possível montar esta tela: ' + (e?.message || e))); }
   main.replaceChildren(tela);
@@ -3251,6 +3361,7 @@ function menuUsuario(ev) {
     podeCarteiras() ? { texto: 'Carteiras gerenciadas', icone: 'users', acao: modalCarteiras } : null,
     gestor() ? { texto: S.mostrarInativas ? 'Ocultar carteiras inativas' : 'Mostrar carteiras inativas', icone: 'filtro', acao: () => { S.mostrarInativas = !S.mostrarInativas; render(); } } : null,
     dono() && !S.demo ? { texto: 'Usuários e acessos', icone: 'users', acao: () => { irRota('#usuarios'); } } : null,
+    podeHist() ? { texto: 'Empresas excluídas', icone: 'lixo', acao: () => { S.exc = null; irRota('#excluidos'); } } : null,
     me() && !S.demo ? { texto: 'Alterar meu nome', icone: 'lapis', acao: formMeuNome } : null,
     me() && !S.demo ? { texto: 'Trocar senha', icone: 'repete', acao: formTrocarSenha } : null,
     me() ? '-' : null,

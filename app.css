@@ -772,3 +772,12 @@ body.off .sem-net{display:flex;align-items:center;gap:8px;flex:1 1 100%;padding:
 }}
 .gl.achada{background:var(--pri-soft);box-shadow:inset 3px 0 0 var(--pri)}
 .aviso-lista .chips{margin-top:8px}
+
+/* ── histórico de alterações e empresas excluídas ── */
+.bloco{display:block}.bloco+.bloco{margin-top:8px}
+.hist{padding:10px 0;border-bottom:1px solid var(--line2)}.hist:first-child{padding-top:0}
+.hist .hq{font-size:14px}.hist .sub{color:var(--mut);font-size:12.5px}
+.hist .hc{display:flex;gap:10px;align-items:flex-start;justify-content:space-between;margin-top:6px;font-size:13.5px}
+.hist .ht{min-width:0;overflow-wrap:anywhere}.hist .hk{color:var(--mut)}.hv{white-space:pre-wrap}.hist .hc .btn{flex:none}
+.item.exc .main .sub{display:block}
+@media (max-width:760px){.hist .hc{flex-direction:column;gap:4px}}

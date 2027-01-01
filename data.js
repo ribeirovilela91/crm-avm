@@ -717,6 +717,9 @@ let _jaPronto = false;
 let _canal = null, _canalLista = null, _canalPerfil = null;
 let _buffer = null;               // eventos realtime recebidos durante a carga
 let _geracao = 0;                 // muda a cada login/logout (descarta respostas antigas)
+let _seqMud = 0;                  // conta cada mudança aplicada aqui (tempo real ou gravação própria)
+const _mudouEm = new Map(), _removidoEm = new Map();   // tabela -> seq · "tabela|id" -> seq (a resposta atrasada não desfaz o que chegou depois)
+const _sinc = { desde: '', completaEm: 0, ultima: 0, emCurso: null, proxima: null, assin: {}, semRpc: false, aoVivo: false, recarga: new Map() };
 let _bootPromise = null, _bootUid = null, _recupTratada = false, _convite = false;
 const MSG_SEM_REDE_CARGA = 'Sem conexão, aguardando dados.';
 const MSG_LENTO = 'Os dados ainda não carregaram. Verifique a conexão.';
@@ -860,8 +863,13 @@ function reconstruir(tipo) {
   }
   agendarChange(tipo);
 }
+function marcarMudanca(tabela, idRemovido = null) {
+  _mudouEm.set(tabela, ++_seqMud);
+  if (idRemovido !== null) { if (_removidoEm.size > 5000) _removidoEm.clear(); _removidoEm.set(tabela + '|' + idRemovido, _seqMud); }
+}
 function aplicarLinha(tabela, row) {
   if (!row || row.id === undefined || row.id === null) return;
+  marcarMudanca(tabela);
   if (tabela === 'perfis') {
     _tab.perfis.set(row.id, { ...row });
     if (_me && row.id === _me.id) verificarMeuPerfil(row);
@@ -876,12 +884,15 @@ function removerLinha(tabela, id) {
   if (id === undefined || id === null) return;
   const m = tabela === 'perfis' ? _tab.perfis : _tab[tabela];
   if (!m) return;
-  if (tabela === 'oportunidades') for (const t of FILHAS_OP) for (const [k, v] of _tab[t]) if (v.oportunidadeId === String(id)) _tab[t].delete(k);
+  marcarMudanca(tabela, String(id));
+  if (tabela === 'oportunidades') for (const t of FILHAS_OP) for (const [k, v] of _tab[t]) if (v.oportunidadeId === String(id)) { _tab[t].delete(k); marcarMudanca(t, k); }
   if (m.delete(tabela === 'perfis' ? id : String(id))) reconstruir(tabela === 'perfis' ? 'perfis' : tabela);
 }
 function limparTudo() {
   for (const m of Object.values(_tab)) m.clear();
   _listaStatus.clear();
+  _removidoEm.clear(); _mudouEm.clear(); _sinc.recarga.clear();
+  Object.assign(_sinc, { desde: '', completaEm: 0, ultima: 0, emCurso: null, proxima: null, assin: {}, aoVivo: false });
   for (const k of Object.keys(_carregado)) delete _carregado[k];
   for (const k of Object.keys(STORE)) STORE[k] = [];
   _cacheMunicipio.clear();
@@ -1325,8 +1336,9 @@ function assinarRealtime() {
   let jaInscrito = false;
   _canal = ch.subscribe((status) => {
     if (ger !== _geracao) return;
+    _sinc.aoVivo = status === 'SUBSCRIBED';
     if (status === 'SUBSCRIBED') {
-      if (jaInscrito) ressincronizar().catch(() => {});   // reconectou: pega o que perdeu
+      if (jaInscrito || !_buffer) sincronizarVisivel().catch(() => {});   // reconectou: pega o que perdeu
       jaInscrito = true;
       if (_estado.estado === 'offline' && !(globalThis.navigator && globalThis.navigator.onLine === false)) setEstado('pronto', { mensagem: '' });
     } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
@@ -1395,7 +1407,9 @@ async function carregarTudo(ger) {
   assinarRealtime();
   try {
     const tabelas = TABELAS_CARGA();
+    const marco = pontoDePartida(ger);   // junto com a carga: a partir daqui só vem o que mudar
     const res = await Promise.all(tabelas.map((t) => selecionarTudo(t)));
+    await marco;
     if (ger !== _geracao) return;
     tabelas.forEach((t, i) => {
       const m = t === 'perfis' ? _tab.perfis : _tab[t];
@@ -1439,22 +1453,151 @@ function armarTimerLento() {
     if (_estado.estado === 'carregando') setEstado('carregando', { lento: true, mensagem: MSG_LENTO });
   }, 10000);
 }
+// ------------------------------------------------------------ atualização periódica
+// O tempo real entrega quase tudo na hora. De tempos em tempos o site pergunta ao banco "o que mudou desde a última vez?" (RPC mudancas,
+// menos de 1 KB quando nada mudou) e confere a quantidade de registros; só relê uma tabela inteira se a conta não bater.
+// Com a aba escondida não pergunta nada; ao voltar, atualiza na hora. Releitura completa: ao entrar e a cada 6 horas.
+const PASSO_MS = 5 * 60 * 1000, PASSO_SEM_AO_VIVO_MS = 60 * 1000, COMPLETA_MS = 6 * 3600 * 1000, COMPLETA_SEM_RPC_MS = 30 * 60 * 1000, VOLTA_ABA_MS = 60 * 1000, RECARGA_MIN_MS = 10 * 60 * 1000;
+const abaOculta = () => !!(globalThis.document && globalThis.document.visibilityState === 'hidden');
 function armarResync() {
   if (_timerResync) clearInterval(_timerResync);
-  _timerResync = setInterval(() => { ressincronizar().catch(() => {}); }, 5 * 60 * 1000);
+  _timerResync = setInterval(() => {
+    const passo = _sinc.semRpc ? (_sinc.aoVivo ? COMPLETA_SEM_RPC_MS : PASSO_MS) : (_sinc.aoVivo ? PASSO_MS : PASSO_SEM_AO_VIVO_MS);
+    if (!abaOculta() && Date.now() - _sinc.ultima >= passo - 2000) ressincronizar().catch(() => {});
+  }, 30 * 1000);
   if (_timerResync && typeof _timerResync.unref === 'function') _timerResync.unref();
 }
-export async function ressincronizar() {
-  if (!_sb || !_me) return;
+// aba escondida: deixa para quando a pessoa voltar
+function sincronizarVisivel() {
+  if (abaOculta()) { _sinc.ultima = 0; return Promise.resolve(); }
+  return ressincronizar();
+}
+async function chamarMudancas(desde) {
+  const r = await _sb.rpc('mudancas', { p_desde: desde, p_lista: _listaAberta || null });
+  if (falhou(r)) {
+    if (r.error.code === 'PGRST202' || r.error.code === '42883') { _sinc.semRpc = true; return null; }   // banco ainda sem a migração: modo antigo
+    throw r.error;
+  }
+  _sinc.semRpc = false;
+  return r.data;
+}
+// guarda a hora DO BANCO em que a carga começou (o relógio do aparelho não importa)
+async function pontoDePartida(ger) {
+  const t0 = Date.now();
+  let d = null;
+  try { d = await chamarMudancas(null); } catch (e) { d = null; }   // sem rede: a própria carga avisa
+  if (ger !== _geracao) return;
+  _sinc.completaEm = _sinc.ultima = Date.now();
+  _sinc.desde = d?.agora ? new Date(Date.parse(d.agora) - (Date.now() - t0)).toISOString() : '';
+  _sinc.assin = d?.assinaturas || {};
+}
+export function ressincronizar({ completa = false } = {}) {
+  if (!_sb || !_me) return Promise.resolve();
+  if (_sinc.emCurso) {   // já há uma em andamento: esta espera e roda uma (só uma) depois, para não perder o que mudou nesse meio
+    if (!_sinc.proxima) { const ger = _geracao; _sinc.proxima = _sinc.emCurso.catch(() => {}).then(() => { if (ger !== _geracao) return undefined; _sinc.proxima = null; return ressincronizar({ completa }); }); }
+    return _sinc.proxima;
+  }
+  const p = rodarSincronizacao(completa).finally(() => { if (_sinc.emCurso === p) _sinc.emCurso = null; });
+  _sinc.emCurso = p;
+  return p;
+}
+async function rodarSincronizacao(completa) {
   const ger = _geracao;
+  _sinc.ultima = Date.now();
   try {
-    for (const t of TABELAS_CARGA()) { if (ger !== _geracao) return; await recarregarTabela(t); }
-    if (_listaAberta && ger === _geracao) await carregarStatusLista(_listaAberta);
-    if (ger === _geracao) await carregarAlteracoes().catch(() => {});
+    let feita = false;
+    if (!completa && !_sinc.semRpc && _sinc.desde && Date.now() - _sinc.completaEm < COMPLETA_MS) feita = await sincronizarMudancas(ger);
+    if (ger !== _geracao) return;
+    if (!feita) {
+      await pontoDePartida(ger);
+      for (const t of TABELAS_CARGA()) { if (ger !== _geracao) return; await recarregarTabela(t); }
+      if (_listaAberta && ger === _geracao) await carregarStatusLista(_listaAberta);
+      if (ger === _geracao) { await carregarAlteracoes().catch(() => {}); carregarGrupos().catch(() => {}); carregarTarefasGestor().catch(() => {}); }
+    }
+    if (ger !== _geracao) return;
     if (_estado.estado === 'offline') setEstado('pronto', { mensagem: '' });
-    else if (_estado.mensagem) setMensagem('');
-  } catch (e) { traduzirErro(e); }
-  if (_me) { carregarGrupos().catch(() => {}); carregarTarefasGestor().catch(() => {}); }
+    else if (_estado.mensagem && (_sinc.aoVivo || !/ao vivo/.test(_estado.mensagem))) setMensagem('');
+  } catch (e) { if (ger === _geracao) traduzirErro(e); }
+}
+// aplica só o que mudou; devolve false se o banco ainda não tem a função
+async function sincronizarMudancas(ger) {
+  const seq0 = _seqMud;
+  const d = await chamarMudancas(_sinc.desde);
+  if (ger !== _geracao) return true;
+  if (!d) return false;
+  const mexidasAqui = new Set([..._mudouEm].filter(([, q]) => q > seq0).map(([t]) => t));   // mudou aqui enquanto a resposta vinha
+  const linhas = d.linhas || {}, mudadas = new Set(), recarregar = new Set(d.cheias || []);
+  const vem = (t, id) => (linhas[t] || []).some((r) => String(r.id) === id);
+  const mapa = (t) => _tab[t];
+  const tirar = (t, id) => {
+    if (vem(t, id) || !mapa(t)?.has(id)) return;
+    mapa(t).delete(id); marcarMudanca(t, id); mudadas.add(t);
+    if (t === 'oportunidades') for (const f of FILHAS_OP) for (const [k, v] of _tab[f]) if (v.oportunidadeId === id) { _tab[f].delete(k); marcarMudanca(f, k); }
+  };
+  // excluído por outra pessoa
+  for (const [t, ids] of Object.entries(d.excluidos || {})) for (const id of ids) tirar(t, String(id));
+  // empresa transferida para outra carteira: sai com tudo o que pende dela
+  for (const id of d.sairam || []) {
+    for (const t of ['oportunidades', 'visitas', 'delegacoes']) for (const [k, v] of [...mapa(t)]) if (v.empresaId === id) tirar(t, k);
+    tirar('empresas', String(id));
+  }
+  let nomeProdutoMudou = false;
+  for (const t of TABELAS_CARGA()) {
+    for (const row of linhas[t] || []) {
+      const id = String(row.id);
+      if ((_removidoEm.get(t + '|' + id) || 0) > seq0) continue;               // excluído aqui enquanto a resposta vinha
+      const ant = mapa(t).get(t === 'perfis' ? row.id : id);
+      if (t === 'perfis') {
+        if (ant && JSON.stringify(ant) === JSON.stringify(row)) continue;
+        mapa(t).set(row.id, { ...row }); mudadas.add(t);
+        if (_me && row.id === _me.id) verificarMeuPerfil(row);
+        continue;
+      }
+      const novo = t === 'carteiras' ? itemCarteira(row) : deLinha(t, row);
+      if (ant && Date.parse(ant.atualizadoEm || 0) > Date.parse(novo.atualizadoEm || 0)) continue;   // o tempo real já trouxe versão mais nova
+      if (ant && iguais(ant, novo)) continue;
+      if (t === 'teses' && ant && (ant.nome !== novo.nome || ant.ordem !== novo.ordem)) nomeProdutoMudou = true;
+      mapa(t).set(id, novo); mudadas.add(t);
+      if (TABELAS_ALTERACOES.includes(t) && ehPerfilAssistente(row.atualizado_por)) agendarAlteracoes();
+    }
+  }
+  if (nomeProdutoMudou) recarregar.add('oportunidades');   // renomear produto regrava o nome nas oportunidades sem mudar a data delas
+  // confere a conta: diferença = perda de acesso ou algo que não passou pela auditoria -> relê só aquela tabela
+  for (const t of TABELAS_CARGA()) {
+    const n = d.contagem?.[t];
+    if (typeof n !== 'number' || n === mapa(t).size || recarregar.has(t)) continue;
+    if (mexidasAqui.has(t)) continue;                                          // a próxima confere
+    const r = _sinc.recarga.get(t);                                            // já releu e a diferença é a mesma: não insiste toda hora
+    if (r && r.n === n && r.tam === mapa(t).size && Date.now() - r.em < RECARGA_MIN_MS) continue;
+    recarregar.add(t);
+  }
+  const ordem = ['perfis', 'carteiras', 'teses', ...TABELAS_CARGA()].filter((t, i, a) => mudadas.has(t) && !recarregar.has(t) && a.indexOf(t) === i);
+  let opFeita = false;
+  for (const t of ordem) {
+    const ops = t === 'oportunidades' || FILHAS_OP.includes(t) || t === 'teses';
+    if (ops && opFeita) continue;
+    if (ops) opFeita = true;
+    reconstruir(t);
+    if (t === 'perfis') reconstruir('carteiras');
+  }
+  for (const t of recarregar) {
+    if (ger !== _geracao) return true;
+    if (!TABELAS_CARGA().includes(t)) continue;
+    await recarregarTabela(t); _sinc.recarga.set(t, { em: Date.now(), n: d.contagem?.[t], tam: mapa(t).size });
+  }
+  if (ger !== _geracao) return true;
+  const a = d.assinaturas || {}, ant = _sinc.assin;
+  if (a.alteracoes !== ant.alteracoes) carregarAlteracoes().catch(() => {});
+  if (a.grupos !== ant.grupos) carregarGrupos().catch(() => {});
+  if (a.tarefasGestor !== ant.tarefasGestor) carregarTarefasGestor().catch(() => {});
+  if (_listaAberta && a.listaStatus && a.listaStatus !== ant.listaStatus) await carregarStatusLista(_listaAberta);
+  _sinc.assin = a;
+  _sinc.desde = d.agora;
+  return true;
+}
+function iguais(a, b) {
+  const ks = Object.keys(b);
+  return ks.length === Object.keys(a).length && ks.every((k) => a[k] === b[k] || JSON.stringify(a[k]) === JSON.stringify(b[k]));
 }
 async function pararAssinaturas() {
   for (const ch of [_canal, _canalLista, _canalPerfil]) if (ch) { try { await _sb.removeChannel(ch); } catch (e) { /* ok */ } }
@@ -1535,10 +1678,7 @@ export async function init({ onChange, onStatus } = {}) {
   }
   const doc = g.document;
   if (doc && typeof doc.addEventListener === 'function') {
-    let ultimo = Date.now();
-    doc.addEventListener('visibilitychange', () => {
-      if (doc.visibilityState === 'visible' && Date.now() - ultimo > 60000) { ultimo = Date.now(); ressincronizar().catch(() => {}); }
-    });
+    doc.addEventListener('visibilitychange', () => { if (!abaOculta() && Date.now() - _sinc.ultima > VOLTA_ABA_MS) ressincronizar().catch(() => {}); });
   }
   let session = null;
   try { const r = await _sb.auth.getSession(); session = r?.data?.session || null; } catch (e) { session = null; }
@@ -1787,22 +1927,61 @@ export async function salvarEmpresa(dados, id = null, { carteira = null, ignorar
   return idFinal;
 }
 
-export async function excluirEmpresa(id, { cascata = false } = {}) {
+// O que sairia junto (conta do banco, não da tela): { nome, oportunidades, ganhas, visitas, tarefas, titulos, gestor }
+export async function resumoExclusaoEmpresa(id) {
+  guardaDados();
+  if (ehAssistente()) throw ERRO_ASSISTENTE('excluir empresas', 'excluir_so_gestor');
+  return rpc('resumo_exclusao_empresa', { p_empresa: id });
+}
+// Uma transação só no banco (excluir_empresa): ou sai tudo, ou nada. Empresa com vínculo: só o gestor.
+// confere = { oportunidades, visitas } que a pessoa viu na confirmação; se mudou, o banco não apaga nada.
+export async function excluirEmpresa(id, { cascata = false, confere = null } = {}) {
   guardaDados();
   if (ehAssistente()) throw ERRO_ASSISTENTE('excluir empresas', 'excluir_so_gestor');
   const item = exigir(acharEmpresa(id), 'Empresa');
-  const uid = item._carteira;
-  const visitas = STORE.visitas.filter((v) => v._carteira === uid && v.empresaId === id);
-  const ops = STORE.oportunidades.filter((o) => o._carteira === uid && o.empresaId === id);
-  if (!_me.isOwner && ops.some((o) => o.etapa === 'ganho')) throw erroGanho('excluir a empresa que tem');
-  if ((visitas.length || ops.length) && !cascata) {
-    throw new ErroCRM('tem_vinculos', `Esta empresa tem ${ops.length} oportunidade(s) e ${visitas.length} visita(s).`,
-      { oportunidades: ops.length, visitas: visitas.length });
+  const visitas = STORE.visitas.filter((v) => v.empresaId === id);
+  const ops = STORE.oportunidades.filter((o) => o.empresaId === id);
+  if (!_me.isOwner && (ops.length || visitas.length)) {
+    throw new ErroCRM('sem_permissao', `Esta empresa tem ${ops.length} oportunidade(s) e ${visitas.length} visita(s). Só o gestor pode excluir.`, { motivo: 'excluir_vinculos_so_gestor' });
   }
-  for (const v of visitas) await escrever(v._path, 'delete');
-  for (const o of ops) await escrever(o._path, 'delete');
-  await escrever(item._path, 'delete');
+  if (!confere && (visitas.length || ops.length) && !cascata) {
+    throw new ErroCRM('tem_vinculos', `Esta empresa tem ${ops.length} oportunidade(s) e ${visitas.length} visita(s).`, { oportunidades: ops.length, visitas: visitas.length });
+  }
+  const ger = _geracao;
+  await enfileirar(item._path, () => rpc('excluir_empresa', { p_empresa: id, p_oportunidades: confere ? confere.oportunidades : ops.length, p_visitas: confere ? confere.visitas : visitas.length }));
+  if (ger !== _geracao) return id;
+  for (const v of visitas) removerLinha('visitas', v._id);
+  for (const o of ops) removerLinha('oportunidades', o._id);
+  removerLinha('empresas', id);
+  ressincronizar().catch(() => {});   // tarefas que apontavam para ela, grupo
   return id;
+}
+
+// ------------------------------------------------------------ histórico de alterações e excluídos (só gestor)
+export function podeVerHistorico() { return !!(_me && _me.isOwner); }
+function exigirGestorHistorico() { if (!podeVerHistorico()) throw new ErroCRM('sem_permissao', 'Só o gestor vê o histórico de alterações e os excluídos.', { motivo: 'auditoria_so_gestor' }); }
+// [{ id, em, porNome, tabela, registroId, acao: editar|excluir|restaurar, antes, depois, volta: [campos que podem voltar] }], do mais novo ao mais velho
+export async function historicoRegistro(tabela, id, { limite = 100 } = {}) {
+  exigirGestorHistorico();
+  const d = await rpc('historico_registro', { p_tabela: tabela, p_id: id, p_limite: limite }, { escrita: false });
+  return (Array.isArray(d) ? d : []).map((a) => ({ id: Number(a.id), em: str(a.em), porNome: str(a.por_nome), tabela: str(a.tabela), registroId: str(a.registro_id), acao: str(a.acao),
+    antes: camelObj(a.antes), depois: camelObj(a.depois), volta: (a.volta || []).map(camel) }));
+}
+export async function voltarValor(idAlteracao, campo, { forcar = false } = {}) {
+  guardaDados(); exigirGestorHistorico();
+  await rpc('voltar_valor', { p_auditoria: idAlteracao, p_campo: snake(campo), p_forcar: forcar });
+  await ressincronizar();
+}
+export async function listarExcluidas({ dias = 90 } = {}) {
+  exigirGestorHistorico();
+  const d = await rpc('empresas_excluidas', { p_dias: dias }, { escrita: false });
+  return (Array.isArray(d) ? d : []).map((x) => ({ ...camelObj(x), id: Number(x.id) }));
+}
+export async function restaurarEmpresa(idExclusao, { carteira = null } = {}) {
+  guardaDados(); exigirGestorHistorico();
+  const r = await rpc('restaurar_empresa', { p_auditoria: idExclusao, p_carteira: carteira });
+  if (!_sinc.semRpc) await ressincronizar(); else await recarregarEmpresa(r.empresaId);
+  return { empresaId: r.empresaId, oportunidades: Number(r.oportunidades) || 0, visitas: Number(r.visitas) || 0, tarefas: Number(r.tarefas) || 0, avisos: r.avisos || [] };
 }
 
 async function recarregarEmpresa(id) {
