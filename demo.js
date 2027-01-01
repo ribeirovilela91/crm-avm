@@ -114,7 +114,7 @@ export function gerarDemo({ meId = 'demo-me', isOwner = true, meNome = '', hoje 
       cnae: pendente ? '' : ({ 'Agronegócio': '0115600', 'Posto de combustível': '4731800', 'Supermercado': '4711302', 'Indústria': '1052000', 'Transporte': '4930202', 'Comércio': '4623199', 'Saúde': '8630503', 'Serviços': '4120400' }[segmento] || ''),
       cnaeDescricao: pendente ? '' : ({ 'Agronegócio': 'Cultivo de soja', 'Posto de combustível': 'Comércio varejista de combustíveis', 'Supermercado': 'Supermercados', 'Indústria': 'Fabricação de laticínios', 'Transporte': 'Transporte rodoviário de carga', 'Comércio': 'Comércio atacadista de grãos', 'Saúde': 'Atividade médica ambulatorial', 'Serviços': 'Construção de edifícios' }[segmento] || ''),
       porte: pendente ? '' : (i % 4 === 0 ? 'Demais' : 'Empresa de pequeno porte'), naturezaJuridica: pendente ? '' : (razaoSocial.includes('S/A') ? 'Sociedade Anônima Fechada' : 'Sociedade Empresária Limitada'),
-      municipio, uf, telefone: '64' + String(30001000 + i * 1111), email: pendente ? '' : 'financeiro@' + nomeFantasia.split(' ')[0].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '') + '.com.br',
+      municipio, uf, endereco: pendente ? '' : 'Rua ' + (10 + i) + ', ' + (100 + i * 7) + ', Centro', telefone: '64' + String(30001000 + i * 1111), email: pendente ? '' : 'financeiro@' + nomeFantasia.split(' ')[0].toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '') + '.com.br',
       regimeTributario: pendente ? '' : regime, anoRegime: pendente ? null : 2025, regimeEcf: '', anoEcf: null, simples, mei: false,
       socios: pendente ? [] : ['JOSE ANTONIO PEREIRA', 'MARIA HELENA PEREIRA'].slice(0, 1 + (i % 2)), segmento,
       contatos: [{ nome: ct.split(' (')[0], cargo: ct.split('(')[1].replace(')', ''), telefone: '6499' + String(8100000 + i * 371), email: '' }],
@@ -150,7 +150,7 @@ export function gerarDemo({ meId = 'demo-me', isOwner = true, meNome = '', hoje 
     const honorario = r2(credito * honorarioPct / 100);
     const prob = PROB[et];
     const ordem = ORDEM.indexOf(et);
-    const fechouDia = et === 'ganho' || et === 'perdido' ? (mes === 0 ? somar(hoje, -entre(1, Math.max(1, Number(hoje.slice(8, 10)) - 1))) : mesOffset(hoje, mes, entre(3, 27))) : '';
+    const fechouDia = et === 'ganho' || et === 'perdido' ? (mes === 0 ? somar(hoje, -entre(Number(hoje.slice(8, 10)) > 1 ? 1 : 0, Number(hoje.slice(8, 10)) - 1)) : mesOffset(hoje, mes, entre(3, 27))) : '';
     const criadoDia = fechouDia ? somar(fechouDia, -entre(25, 70)) : somar(hoje, -entre(8, 60));
     const etapaDia = fechouDia || somar(hoje, -entre(1, 12));
     const historico = [{ em: iso(criadoDia, 11), etapa: 'prospeccao', por: emp._carteira }];
@@ -244,6 +244,27 @@ export function gerarDemo({ meId = 'demo-me', isOwner = true, meNome = '', hoje 
     lista.push({ ...f2, conflito: { conflito: true, executivo: outro.nome } }, filial(ipe, '0003', 'Posto Ipê Uberaba', 'Uberaba', 'MG'), filial(ipe, '0004', 'Posto Ipê Itumbiara', 'Itumbiara', 'GO'));
   }
   if (bom) lista.push(filial(bom, '0002', 'Bom Preço Mineiros', 'Mineiros', 'GO'));
+  // negócios parados: sem contato de verdade (etapa antiga e nenhuma visita realizada desde então)
+  for (const o of store.oportunidades.filter((x, i) => i % 9 === 4 && x.etapa !== 'ganho' && x.etapa !== 'perdido')) {
+    o.etapaEm = iso(somar(hoje, -28), 16); if (o.criadoEm > o.etapaEm) o.criadoEm = o.etapaEm;
+    o.historico = o.historico.map(h => h.em > o.etapaEm ? { ...h, em: o.etapaEm } : h);
+    store.visitas = store.visitas.filter(v => v.empresaId !== o.empresaId || v.status !== 'Realizada' || v.data < somar(hoje, -28));
+  }
+  // distribuídas da lista (esperando o primeiro contato, com prazo) e um lead rápido ainda sem CNPJ, para duas carteiras
+  const DISTR = ['Armazém Boa Safra', 'Cerealista Três Irmãos', 'Auto Posto Pioneiro', 'Mercado Nova Era'], modeloE = store.empresas[0], modeloO = store.oportunidades.find(o => o.etapa === 'prospeccao') || store.oportunidades[0];
+  const dois = [execs.find(x => x.uid === meId) || execs[0], execs.find(x => x.uid !== meId)].filter(Boolean);
+  dois.forEach((x, xk) => [...DISTR, 'Posto do Joãozinho'].forEach((nome, k) => {
+    const lead = k === DISTR.length, ide = `dx${xk}-${k}`, nasc = iso(somar(hoje, lead ? -1 : -6)), prazo = somar(hoje, lead ? 2 : 1);
+    const nomeF = xk ? nome.replace('Joãozinho', 'Zé Carlos') + (lead ? '' : ' II') : nome;
+    store.empresas.push({ ...modeloE, _id: ide, _carteira: x.uid, _path: `carteiras/${x.uid}/empresas/${ide}`, cnpj: lead ? '' : cnpjDe(String(41234567 + xk * 9001 + k * 7919).slice(0, 8) + '0001'), cnpjStatus: lead ? 'pendente' : 'consultado',
+      razaoSocial: lead ? '' : nomeF.toUpperCase() + ' LTDA', nomeFantasia: nomeF, municipio: 'Rio Verde', uf: 'GO', endereco: lead ? '' : 'Av. Presidente Vargas, ' + (100 + k * 50) + ', Centro', telefone: '6499' + String(7300000 + xk * 5000 + k * 137),
+      contatos: lead ? [{ nome: 'João', cargo: '', telefone: '6499' + String(7300000 + xk * 5000 + k * 137), email: '' }] : [], socios: [], parceiroOrigemId: null, dataIndicacao: '', conflitoCnpj: false, origemListaNome: lead ? '' : 'Lista de Rio Verde', criadoEm: nasc, atualizadoEm: nasc });
+    const op = { ...modeloO, _id: 'o' + ide, _carteira: x.uid, _path: `carteiras/${x.uid}/oportunidades/o${ide}`, empresaId: ide, tese: 'Revisão geral', titulo: 'Revisão geral – ' + nomeF, etapa: 'prospeccao', etapaEm: nasc, parceiroId: null, subparceiroId: null, indicadorId: null,
+      creditoEstimado: lead ? 200000 : 0, honorarioPct: 30, honorarioEstimado: lead ? 60000 : 0, valorMensal: 0, probabilidade: 5, valorPonderado: lead ? 3000 : 0, valorMensalPonderado: 0, previsaoFechamento: '', proximaAcao: lead ? 'Ligar para pegar o CNPJ' : 'Fazer o primeiro contato', proximaAcaoData: prazo,
+      historico: [{ em: nasc, etapa: 'prospeccao', por: x.uid }], criadoEm: nasc, atualizadoEm: nasc };
+    for (const c of Object.keys(op)) if (/^comissao/.test(c)) op[c] = 0;
+    store.oportunidades.push(op);
+  }));
   if (!isOwner) {
     store.delegacoes = store.delegacoes.filter(x => x._carteira === meId);
     for (const k of ['empresas', 'oportunidades', 'visitas']) store[k] = store[k].filter(x => x._carteira === meId);

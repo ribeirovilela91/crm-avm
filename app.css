@@ -772,3 +772,24 @@ body.off .sem-net{display:flex;align-items:center;gap:8px;flex:1 1 100%;padding:
 }}
 .gl.achada{background:var(--pri-soft);box-shadow:inset 3px 0 0 var(--pri)}
 .aviso-lista .chips{margin-top:8px}
+
+/* na rua: Ligar, WhatsApp, Mapa; próximos passos; lead rápido */
+.rua{display:flex;gap:8px;flex-wrap:wrap}
+.fhead .rua{margin:4px 0 12px}
+.item>.rua{flex:none}
+.esc-tel{min-width:230px}
+.esc-tel a small{display:block;font-size:12.5px;color:var(--mut)}
+.ev.acao{border-left-color:var(--warn);background:var(--warn-soft,var(--line2))}.ev.acao b{color:var(--ink)}
+.acao-it .ia{flex-wrap:wrap}
+.lista.no-modal .item{padding-left:0;padding-right:0}
+.conv-n{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}.conv-n b{font-size:26px;font-weight:600;font-variant-numeric:tabular-nums}.conv-n span{font-size:13px;color:var(--mut)}
+.conv .dica,#rel-hon-parc{font-size:13px;color:var(--mut)}
+#ag-passos{margin-top:16px}
+.pend .item .quando{text-align:left;min-width:0}
+.rep{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:8px}.rep small{display:block;color:var(--mut)}
+@media (max-width:760px){
+  .tl .corpo .rua,.item>.rua,.item .ia>.rua{flex:1 1 100%}
+  .rua .btn{flex:1 1 0;justify-content:center;white-space:nowrap}
+  .item .ia:has(>.rua){flex:1 1 100%}
+  .grid.lead{gap:10px 12px}
+}

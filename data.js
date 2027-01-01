@@ -230,7 +230,7 @@ export function validarCnpj(s) {
 }
 export function nomeEmpresa(e) {
   if (!e) return '';
-  return e.nomeFantasia || e.razaoSocial || ('CNPJ ' + fmtCnpj(e.cnpj || ''));
+  return e.nomeFantasia || e.razaoSocial || (!e.cnpj ? 'Empresa sem nome' : 'CNPJ ' + fmtCnpj(e.cnpj || ''));
 }
 export function linksCnpj(cnpj) {
   return {
@@ -238,12 +238,54 @@ export function linksCnpj(cnpj) {
     receita: 'https://solucoes.receita.fazenda.gov.br/Servicos/cnpjreva/Cnpjreva_Solicitacao.aspx',
   };
 }
-export function linkWhatsApp(tel) {
-  const d = String(tel ?? '').replace(/\D/g, '');
-  if (!d) return '';
-  if (d.startsWith('55') && (d.length === 12 || d.length === 13)) return 'https://wa.me/' + d;
-  return 'https://wa.me/55' + d;
+// Telefone brasileiro completo -> "55" + DDD + número; '' se faltar DDD ou o número não existir. Celular antigo (8 dígitos) ganha o 9.
+const DDDS = new Set(('11 12 13 14 15 16 17 18 19 21 22 24 27 28 31 32 33 34 35 37 38 41 42 43 44 45 46 47 48 49 51 53 54 55 61 62 63 64 65 66 67 68 69 '
+  + '71 73 74 75 77 79 81 82 83 84 85 86 87 88 89 91 92 93 94 95 96 97 98 99').split(' '));
+export function foneCompleto(tel) {
+  let d = String(tel ?? '').replace(/\D/g, '').replace(/^0+/, '');
+  if ((d.length === 12 || d.length === 13) && d.startsWith('55')) d = d.slice(2);
+  if (d.length === 10 && /[6-9]/.test(d[2])) d = d.slice(0, 2) + '9' + d.slice(2);
+  if (!DDDS.has(d.slice(0, 2)) || /^(\d)\1+$/.test(d.slice(2))) return '';
+  return (d.length === 11 && d[2] === '9') || (d.length === 10 && /[2-5]/.test(d[2])) ? '55' + d : '';
 }
+export function linkWhatsApp(tel) { const d = foneCompleto(tel); return d ? 'https://wa.me/' + d : ''; }
+export function linkLigar(tel) { const d = foneCompleto(tel), c = String(tel ?? '').replace(/\D/g, ''); return d ? 'tel:+' + d : c ? 'tel:' + c : ''; }
+// telefones da empresa sem repetir: os das pessoas de contato primeiro, depois o da empresa
+export function telefonesDe(e) {
+  const out = [], vistos = new Set();
+  for (const [tel, rot] of [...(e?.contatos || []).map((c) => [c.telefone, c.nome]), [e?.telefone, 'Telefone da empresa']]) {
+    const k = foneCompleto(tel) || digitos(tel);
+    if (!k || vistos.has(k)) continue;
+    vistos.add(k); out.push({ tel: digitos(tel), rotulo: rot || 'Contato' });
+  }
+  return out;
+}
+// endereço (ou nome) + cidade: o celular abre no aplicativo de mapas
+export function linkMapa(e) {
+  if (!e) return '';
+  const q = [e.endereco || nomeEmpresa(e), e.municipio, e.uf].filter(Boolean).join(', ');
+  return q ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(q) : '';
+}
+// possível repetida (mesmo telefone ou nome parecido) entre as empresas dadas -> [{empresa, motivo}], no máximo 5
+const SEM_PESO = new Set('ltda me epp eireli sa s a e de da do das dos o os as cia comercio comercial servicos industria'.split(' '));
+const pedacosNome = (t) => String(t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/[^a-z0-9]+/).filter((x) => x && !SEM_PESO.has(x));
+export function empresasParecidas(lista, { nome = '', telefone = '' } = {}, ignorar = null) {
+  const tel = foneCompleto(telefone), ps = [...new Set(pedacosNome(nome))], out = [];
+  for (const e of lista || []) {
+    if (e._id === ignorar) continue;
+    if (tel && telefonesDe(e).some((x) => foneCompleto(x.tel) === tel)) { out.push({ empresa: e, motivo: 'mesmo telefone' }); continue; }
+    if (!ps.length || ps.join('').length < 4) continue;
+    for (const n of [e.nomeFantasia, e.razaoSocial]) {
+      const qs = [...new Set(pedacosNome(n))], comuns = ps.filter((x) => qs.includes(x)).length;
+      if (!qs.length) continue;
+      if (ps.join('') === qs.join('') || (comuns >= 2 && comuns >= Math.min(ps.length, qs.length) * 0.6) || (comuns === 1 && Math.min(ps.length, qs.length) === 1 && ps.find((x) => qs.includes(x)).length >= 5)) { out.push({ empresa: e, motivo: 'nome parecido' }); break; }
+    }
+  }
+  return out.sort((a, b) => (b.motivo === 'mesmo telefone') - (a.motivo === 'mesmo telefone')).slice(0, 5);
+}
+// Sem CNPJ a empresa vai até "Cálculo pronto"; da Apresentação em diante (menos Perdido) ele é obrigatório. O banco também confere.
+export const MSG_FALTA_CNPJ = 'Informe o CNPJ da empresa para entrar em Apresentação, Negociação ou Ganho.';
+export function etapaExigeCnpj(etapa) { const et = ETAPA_POR_ID[etapa]; return !!et && et.ordem >= 6 && etapa !== 'perdido'; }
 export function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -328,7 +370,7 @@ function contatosNorm(lista) {
 const CAMPOS_EMPRESA = ['cnpj', 'cnpjStatus', 'cnpjErro', 'cnpjFonte', 'cnpjConsultadoEm', 'razaoSocial', 'nomeFantasia',
   'situacao', 'cnae', 'cnaeDescricao', 'porte', 'naturezaJuridica', 'municipio', 'uf', 'telefone', 'email', 'regimeTributario',
   'anoRegime', 'regimeEcf', 'anoEcf', 'simples', 'mei', 'socios', 'segmento', 'contatos', 'parceiroOrigemId', 'dataIndicacao',
-  'observacoes', 'conflitoCnpj', 'matrizFilial', 'origemListaId', 'origemListaNome'];
+  'observacoes', 'conflitoCnpj', 'matrizFilial', 'origemListaId', 'origemListaNome', 'endereco'];
 function normEmpresa(e) {
   e = e || {};
   return {
@@ -364,6 +406,7 @@ function normEmpresa(e) {
     matrizFilial: str(e.matrizFilial, 10),
     origemListaId: idOuNull(e.origemListaId),
     origemListaNome: str(e.origemListaNome, 120),
+    endereco: str(e.endereco, 250),
   };
 }
 
@@ -373,7 +416,7 @@ const CAMPOS_OPORTUNIDADE = ['empresaId', 'titulo', 'tese', 'etapa', 'etapaEm', 
   'creditoEstimado', 'honorarioPct', 'honorarioManual', 'honorarioEstimado', 'valorMensal', 'comissaoParceiroEstimada',
   'comissaoParceiroMensal', 'probabilidade', 'valorPonderado', 'valorMensalPonderado', 'previsaoFechamento', 'propostaLink',
   'propostaValor', 'dataFechamento', 'dataPerda', 'motivoPerda', 'motivoPerdaTexto', 'proximaAcao', 'proximaAcaoData',
-  'historico', 'observacoes', 'motivoEtapaInicial'];
+  'historico', 'observacoes', 'motivoEtapaInicial', 'ultimoContatoEm', 'ultimoContato'];
 function normOportunidade(o) {
   o = o || {};
   const r = {
@@ -404,6 +447,8 @@ function normOportunidade(o) {
     motivoPerdaTexto: str(o.motivoPerdaTexto, 300),
     proximaAcao: str(o.proximaAcao, 200),
     proximaAcaoData: str(o.proximaAcaoData),
+    ultimoContatoEm: str(o.ultimoContatoEm),   // próxima ação cumprida: quando e o que foi feito
+    ultimoContato: str(o.ultimoContato, 200),
     historico: Array.isArray(o.historico)
       ? o.historico.filter((h) => h && h.etapa).map((h) => ({ em: str(h.em), etapa: str(h.etapa), por: str(h.por) })).slice(-MAX_HISTORICO)
       : [],
@@ -505,11 +550,11 @@ const emailOk = (s) => !s || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
 const pctOk = (n) => Number.isFinite(n) && n >= 0 && n <= 100;
 const linkOk = (s) => !s || /^https?:\/\/\S+$/i.test(s);
 
-export function validarEmpresa(e) {
+export function validarEmpresa(e, { semCnpj = false } = {}) {   // semCnpj: lead que ainda não tem CNPJ
   const brutoContatos = Array.isArray(e?.contatos) ? e.contatos : [];
   const x = normEmpresa(e);
   const erros = {};
-  if (!x.cnpj) erros.cnpj = 'Informe o CNPJ.';
+  if (!x.cnpj) { if (!semCnpj) erros.cnpj = 'Informe o CNPJ.'; }
   else if (!validarCnpj(x.cnpj)) erros.cnpj = 'CNPJ inválido (confira os dígitos).';
   if (!x.razaoSocial && !x.nomeFantasia) {
     erros.razaoSocial = 'Informe a razão social ou o nome fantasia.';
@@ -567,7 +612,7 @@ export function validarOportunidade(op) {
   for (const c of ['creditoEstimado', 'valorMensal', 'propostaValor', 'honorarioEstimado']) {
     if (!(o[c] >= 0)) erros[c] = 'Valor não pode ser negativo.';
   }
-  for (const c of ['previsaoFechamento', 'dataFechamento', 'dataPerda', 'proximaAcaoData']) {
+  for (const c of ['previsaoFechamento', 'dataFechamento', 'dataPerda', 'proximaAcaoData', 'ultimoContatoEm']) {
     if (o[c] && !diaValido(o[c])) erros[c] = 'Data inválida.';
   }
   if (!linkOk(o.propostaLink)) erros.propostaLink = 'O link deve começar com http:// ou https://';
@@ -767,8 +812,8 @@ const snake = (k) => k.replace(/[A-Z]/g, (m) => '_' + m.toLowerCase());
 const camel = (k) => k.replace(/_([a-z0-9])/g, (_, c) => c.toUpperCase());
 const TS = ['criadoEm', 'atualizadoEm', 'etapaEm', 'concluidaEm', 'canceladaEm', 'aprovadoEm', 'em'];
 const DATAS = ['cnpjConsultadoEm', 'dataIndicacao', 'previsaoFechamento', 'dataFechamento', 'dataPerda', 'proximaAcaoData', 'data',
-  'proximoPassoData', 'prazo', 'dataBase'];
-const VAZIO_NULL = new Set([...TS, ...DATAS]);
+  'proximoPassoData', 'prazo', 'dataBase', 'ultimoContatoEm'];
+const VAZIO_NULL = new Set([...TS, ...DATAS, 'cnpj']);   // cnpj: lead sem CNPJ é null no banco e '' aqui
 const NUMERICOS = new Set(['comissaoParceiroPct', 'comissaoSubparceiroPct', 'comissaoIndicadorPct', 'creditoEstimado', 'honorarioPct',
   'honorarioEstimado', 'valorMensal', 'comissaoParceiroEstimada', 'comissaoParceiroMensal', 'comissaoSubparceiroEstimada',
   'comissaoSubparceiroMensal', 'comissaoIndicadorEstimada', 'comissaoIndicadorMensal', 'comissaoTotalEstimada', 'comissaoTotalMensal',
@@ -1645,6 +1690,7 @@ export function mapearCnpj(j, fonte = '') {
     cnaeDescricao: txt(j.cnae_fiscal_descricao), porte: txt(j.porte || j.descricao_porte), naturezaJuridica: txt(j.natureza_juridica),
     municipio: txt(j.municipio), uf: txt(j.uf).toUpperCase(), telefone: tel, email: txt(j.email).toLowerCase(),
     simples: !!simples, mei: !!mei, regimeTributario: regime, anoRegime: ano, regimeEcf: regimeEcf || '', anoEcf: anoEcf ?? null,
+    endereco: [[[txt(j.descricao_tipo_de_logradouro), txt(j.logradouro)].filter(Boolean).join(' '), txt(j.numero)].filter(Boolean).join(', '), txt(j.bairro), txt(j.cep) ? 'CEP ' + txt(j.cep) : ''].filter(Boolean).join(' - ').slice(0, 250),
     socios: (Array.isArray(j.qsa) ? j.qsa : []).map((s) => txt(s && s.nome_socio)).filter(Boolean),
     cnpjStatus: 'consultado', cnpjFonte: fonte, cnpjErro: '', cnpjConsultadoEm: hojeISO(),
   };
@@ -1659,9 +1705,10 @@ async function buscarJson(url, ms = 15000) {
 }
 const CAMPOS_LOTE = ['razaoSocial', 'nomeFantasia', 'situacao', 'cnae', 'cnaeDescricao', 'porte', 'naturezaJuridica', 'municipio', 'uf',
   'telefone', 'email', 'simples', 'mei', 'regimeTributario', 'anoRegime', 'regimeEcf', 'anoEcf', 'socios', 'cnpjStatus', 'cnpjFonte',
-  'cnpjErro', 'cnpjConsultadoEm'];
+  'cnpjErro', 'cnpjConsultadoEm', 'endereco'];
+const DA_PESSOA = ['telefone', 'endereco'];   // digitado por quem visita vale mais que o da Receita: a consulta só preenche se estiver vazio
 // -> objeto no formato da empresa (para preencher o formulário). Com { empresaId } grava na empresa (se puder editar).
-export async function consultarCnpj(cnpj, { empresaId = null } = {}) {
+export async function consultarCnpj(cnpj, { empresaId = null, manterNome = false } = {}) {   // manterNome: lead que ganhou CNPJ continua com o nome que a pessoa deu
   const d = normalizarCnpj(cnpj);
   if (!validarCnpj(d)) return { cnpj: d, cnpjStatus: 'invalido', cnpjErro: 'CNPJ inválido (dígitos verificadores).' };
   let res = null;
@@ -1693,7 +1740,7 @@ export async function consultarCnpj(cnpj, { empresaId = null } = {}) {
       // a consulta pública às vezes vem sem o regime: não troca um regime conhecido (ex.: o da lista) por "Desconhecido"
       const semRegime = res.regimeTributario === 'Desconhecido' && base.regimeTributario && base.regimeTributario !== 'Desconhecido';
       for (const k of CAMPOS_LOTE) {
-        if (!(k in res) || (semRegime && (k === 'regimeTributario' || k === 'anoRegime'))) continue;
+        if (!(k in res) || (semRegime && (k === 'regimeTributario' || k === 'anoRegime')) || (DA_PESSOA.includes(k) && base[k]) || (manterNome && k === 'nomeFantasia' && base[k])) continue;
         const v = res[k];
         const vazio = v === '' || v === null || (Array.isArray(v) && !v.length);
         if (vazio && !['cnpjErro', 'anoRegime', 'anoEcf'].includes(k) && base[k] !== '' && base[k] !== null) continue; // não apaga dado bom
@@ -1718,7 +1765,7 @@ export async function consultarPendentes({ limite = 20, pausaMs = 700, onProgres
   _consultandoPendentes = true;
   let n = 0;
   try {
-    const pend = STORE.empresas.filter((e) => e.cnpjStatus === 'pendente' && podeCarteira(e._carteira)).slice(0, limite);
+    const pend = STORE.empresas.filter((e) => e.cnpj && e.cnpjStatus === 'pendente' && podeCarteira(e._carteira)).slice(0, limite);
     for (const e of pend) {
       await consultarCnpj(e.cnpj, { empresaId: e._id });
       n++;
@@ -1751,9 +1798,9 @@ export async function salvarEmpresa(dados, id = null, { carteira = null, ignorar
   const base = item ? normEmpresa(item) : normEmpresa({});
   const novo = normEmpresa({ ...base, ...entrada });
   if (!item) novo.cnpjStatus = 'pendente';
-  exigirValido(validarEmpresa({ ...base, ...entrada }));
+  exigirValido(validarEmpresa({ ...base, ...entrada }, { semCnpj: !!item && !base.cnpj }));   // o lead pode continuar sem CNPJ; quem já tem não pode apagar
 
-  const cnpjMudou = !item || novo.cnpj !== base.cnpj;
+  const cnpjMudou = !!novo.cnpj && (!item || novo.cnpj !== base.cnpj);
   if (cnpjMudou) {
     if (item) novo.cnpjStatus = 'pendente';
     const dup = STORE.empresas.find((e) => e._carteira === uid && e.cnpj === novo.cnpj && e._id !== id);
@@ -1782,9 +1829,59 @@ export async function salvarEmpresa(dados, id = null, { carteira = null, ignorar
   }
   if (cnpjMudou && CONFIG.CONSULTAR_CNPJ_AO_SALVAR !== false && typeof globalThis.fetch === 'function') {
     const alvoId = idFinal, c = novo.cnpj;
-    setTimeoutUnref(() => { consultarCnpj(c, { empresaId: alvoId }).catch(() => {}); }, 0);
+    setTimeoutUnref(() => { consultarCnpj(c, { empresaId: alvoId, manterNome: !!item && !base.cnpj }).catch(() => {}); }, 0);
   }
   return idFinal;
+}
+
+// Lead rápido: nome + telefone. Cria a empresa SEM CNPJ e a oportunidade em Prospecção numa transação só (RPC criar_lead).
+// ids: {empresaId, oportunidadeId} gerados por quem chama; tentar de novo com os mesmos (internet ruim) não duplica.
+export function novosIdsLead() { return { empresaId: novoId(), oportunidadeId: novoId() }; }
+export function validarLead(d) {
+  const erros = {};
+  if (!str(d?.nome)) erros.nome = 'Informe o nome da empresa ou do cliente.';
+  if (!digitos(d?.telefone)) erros.telefone = 'Informe o telefone.';
+  else if (!foneCompleto(d.telefone)) erros.telefone = 'Telefone incompleto: informe o DDD e o número.';
+  if (d?.uf && !UFS.includes(d.uf)) erros.municipio = 'UF inválida.';
+  if (!(numero(d?.valorEstimado) >= 0)) erros.valorEstimado = 'Valor não pode ser negativo.';
+  return resultado(erros);
+}
+export async function criarLead(d, { carteira = null, ids = null } = {}) {
+  guardaDados();
+  exigirValido(validarLead(d));
+  if (ehAssistente() && !carteira) throw new ErroCRM('validacao', 'Escolha o executivo (carteira) deste lead.', { campos: { _carteira: 'Escolha o executivo (carteira) deste lead.' } });
+  if (carteira && carteira !== _me.id && !verTudo()) throw new ErroCRM('sem_permissao', 'Você só pode cadastrar na sua carteira.');
+  const uid = (verTudo() && carteira) || _me.id;
+  if (!_tab.carteiras.has(uid)) throw new ErroCRM('nao_encontrado', 'Carteira de destino não encontrada.');
+  const prod = STORE.teses.find((t) => t.ativo && t._id === 'revisao-geral') || STORE.teses.find((t) => t.ativo);
+  if (!prod) throw new ErroCRM('validacao', 'Nenhum produto ativo. Peça ao gestor para ativar um produto.');
+  const { empresaId, oportunidadeId } = ids || novosIdsLead();
+  const tel = foneCompleto(d.telefone).slice(2), quem = acharParceiro(d.parceiroId), hoje = hojeISO();
+  const e = normEmpresa({ nomeFantasia: d.nome, telefone: tel, municipio: d.municipio, uf: d.uf, contatos: str(d.contato) ? [{ nome: d.contato, telefone: tel }] : [],
+    parceiroOrigemId: quem?._id || null, dataIndicacao: quem ? hoje : '' });
+  const parts = !quem ? [] : [{ parceiroId: quem._id, papel: categoriaParceiro(quem) }];
+  const pai = sugerirParceiroPai(quem?._id);
+  if (pai) parts.unshift({ parceiroId: pai, papel: 'parceiro' });
+  const op = { id: oportunidadeId, titulo: str(`${prod.nome} – ${e.nomeFantasia}`, 120), etapa: 'prospeccao', probabilidade: ETAPA_POR_ID.prospeccao.prob, proxima_acao: str(d.proximaAcao, 200) || 'Fazer o primeiro contato', proxima_acao_data: str(d.proximaAcaoData) || somarDias(hoje, 7) };
+  const ger = _geracao;
+  const r = await enfileirar(`carteiras/${uid}/empresas/${empresaId}`, () => rpc('criar_lead', {
+    p_empresa: { id: empresaId, carteira_id: uid, nome_fantasia: e.nomeFantasia, telefone: e.telefone, contatos: e.contatos, municipio: e.municipio, uf: e.uf, parceiro_origem_id: e.parceiroOrigemId, data_indicacao: e.dataIndicacao || null },
+    p_dados: op, p_teses: [{ tese_id: prod._id, credito_estimado: round2(numero(d.valorEstimado)), honorario_pct: HONORARIO_PCT_PADRAO }],
+    p_participantes: parts.map((p, i) => ({ parceiro_id: p.parceiroId, papel: p.papel, comissao_pct: pctCadastro(p.parceiroId), ordem: i })) }));
+  if (ger === _geracao) { if (r?.empresa) aplicarLinha('empresas', r.empresa); aplicarResultadoOp(r); }
+  return { empresaId, oportunidadeId };
+}
+// telefone que faltava: vai para a empresa (ou para um contato, se a empresa já tem um)
+export async function adicionarTelefone(empresaId, { telefone, nome = '' }) {
+  const e = exigir(acharEmpresa(empresaId), 'Empresa'), d = foneCompleto(telefone).slice(2);
+  if (!d) throw new ErroCRM('validacao', 'Telefone incompleto: informe o DDD e o número.', { campos: { telefone: 'Telefone incompleto: informe o DDD e o número.' } });
+  const dados = {};
+  if (str(nome)) {
+    if ((e.contatos || []).length >= MAX_CONTATOS) throw new ErroCRM('validacao', `A empresa já tem ${MAX_CONTATOS} contatos. Edite um deles na ficha.`);
+    dados.contatos = [...(e.contatos || []), { nome, telefone: d }];
+  }
+  if (!e.telefone || !str(nome)) dados.telefone = d;
+  return salvarEmpresa(dados, empresaId);
 }
 
 export async function excluirEmpresa(id, { cascata = false } = {}) {
@@ -1831,7 +1928,7 @@ export async function transferirEmpresa(id, uidDestino) {
   const emp = acharEmpresa(id);
   if (!emp) throw new ErroCRM('nao_encontrado', 'Empresa não encontrada.');
   if (emp._carteira === uidDestino) return id;
-  if (STORE.empresas.some((e) => e._carteira === uidDestino && e.cnpj === emp.cnpj && e._id !== id)) {
+  if (emp.cnpj && STORE.empresas.some((e) => e._carteira === uidDestino && e.cnpj === emp.cnpj && e._id !== id)) {
     throw new ErroCRM('cnpj_duplicado', 'A carteira de destino já tem uma empresa com este CNPJ.');
   }
   await enfileirar(emp._path, () => rpc('transferir_empresa', { p_empresa: id, p_destino: uidDestino }));
@@ -1967,7 +2064,7 @@ const sigItens = (l) => JSON.stringify((l || []).map(normItem).map((it) => CAMPO
 const sigParts = (l) => JSON.stringify((l || []).map((p) => [p.parceiroId, p.papel, p.comissaoPct === null || p.comissaoPct === undefined ? null : Number(p.comissaoPct)]));
 // campos da oportunidade que o front grava (o resto é derivado no banco)
 const EDITAVEIS_OP = ['empresaId', 'titulo', 'etapa', 'probabilidade', 'previsaoFechamento', 'propostaLink', 'propostaValor', 'dataFechamento',
-  'dataPerda', 'motivoPerda', 'motivoPerdaTexto', 'proximaAcao', 'proximaAcaoData', 'observacoes'];
+  'dataPerda', 'motivoPerda', 'motivoPerdaTexto', 'proximaAcao', 'proximaAcaoData', 'observacoes', 'ultimoContatoEm', 'ultimoContato'];
 function aplicarResultadoOp(r) {
   if (!r || !r.oportunidade) return;
   const oid = String(r.oportunidade.id);
@@ -2005,6 +2102,9 @@ export async function salvarOportunidade(dados, id = null) {
   if (!ETAPA_POR_ID[etapaNova]) throw new ErroCRM('validacao', 'Etapa inválida.', { campos: { etapa: 'Etapa inválida.' } });
   if (base && base.etapa === 'ganho' && etapaNova !== 'ganho' && !_me.isOwner) throw erroGanho('reabrir');
   if (ehAssistente() && etapaNova === 'ganho' && base?.etapa !== 'ganho') throw erroGanhoAssistente();
+  if (!emp.cnpj && etapaExigeCnpj(etapaNova) && (!base || base.etapa !== etapaNova || base.empresaId !== emp._id)) {
+    throw new ErroCRM('falta_cnpj', MSG_FALTA_CNPJ, { empresaId: emp._id, campos: { etapa: MSG_FALTA_CNPJ } });
+  }
   if (!base && ehAssistente() && etapaNova !== 'prospeccao' && !motivoOk(entrada.motivoEtapaInicial)) {
     const m = `Informe o motivo para criar já em "${ETAPA_POR_ID[etapaNova].nome}" (mínimo ${MIN_MOTIVO} letras).`;
     throw new ErroCRM('validacao', m, { campos: { motivoEtapaInicial: m } });
@@ -2041,6 +2141,17 @@ export async function salvarOportunidade(dados, id = null) {
   const r = await enfileirar(caminho, () => rpc('salvar_oportunidade', { p_id: base ? id : null, p_dados: limparGravacao(pDados), p_teses: pTeses, p_participantes: pParts }));
   if (ger === _geracao) aplicarResultadoOp(r);
   return nid;
+}
+
+// Próxima ação cumprida: registra o contato de hoje (tira de "parado") e já deixa a próxima marcada.
+export async function registrarContato(opId, { feito, proximaAcao = '', proximaAcaoData = '', etapa = null } = {}) {
+  const op = exigir(acharOportunidade(opId), 'Oportunidade');
+  const erros = {};
+  if (!str(feito)) erros.feito = 'Conte em poucas palavras o que foi feito.';
+  if (str(proximaAcao) && !proximaAcaoData) erros.proximaAcaoData = 'Informe a data da próxima ação.';
+  if (proximaAcaoData && !str(proximaAcao)) erros.proximaAcao = 'Diga qual é a próxima ação.';
+  exigirValido(resultado(erros));
+  return salvarOportunidade({ ultimoContatoEm: hojeISO(), ultimoContato: feito, proximaAcao, proximaAcaoData, ...(etapa && etapa !== op.etapa ? { etapa } : {}) }, opId);
 }
 
 export async function mudarEtapa(opId, etapa, extras = {}) {
@@ -2562,11 +2673,12 @@ export async function indicadoresListaServidor(listaId) {
 }
 // Distribui CNPJs da lista para a carteira (gestor). Em lotes de 100 (cada CNPJ é atômico no banco); pula conflitos.
 // -> { criadas:[{cnpj, empresaId, oportunidadeId}], puladas:[{cnpj, motivo, uid?, executivo?}], interrompido:code|null }
-export async function distribuirDaLista(listaId, cnpjs, carteira, { tese = 'Revisão geral', onProgresso = null } = {}) {
+export async function distribuirDaLista(listaId, cnpjs, carteira, { tese = 'Revisão geral', prazo = null, onProgresso = null } = {}) {   // prazo: até quando fazer o primeiro contato (vira a próxima ação)
   guardaDados();
   if (!_me.isOwner) throw new ErroCRM('sem_permissao', 'Só o gestor distribui empresas das listas.', { motivo: 'listas_so_gestor' });
   if (!carteira || !_tab.carteiras.has(carteira)) throw new ErroCRM('validacao', 'Escolha o executivo.', { campos: { carteira: 'Escolha o executivo.' } });
   if (!STORE.teses.some((t) => t.ativo && (t._id === tese || t.nome === tese))) throw new ErroCRM('validacao', 'Produto inválido ou desativado.', { campos: { tese: 'Produto inválido ou desativado.' } });
+  if (prazo && (!diaValido(prazo) || prazo < hojeISO())) throw new ErroCRM('validacao', 'Escolha um prazo de hoje em diante.', { campos: { prazo: 'Escolha um prazo de hoje em diante.' } });
   const lista = [...new Set((cnpjs || []).map(normalizarCnpj))];
   const criadas = [], puladas = [];
   let interrompido = null;
@@ -2575,7 +2687,7 @@ export async function distribuirDaLista(listaId, cnpjs, carteira, { tese = 'Revi
     const parte = lista.slice(i, i + LOTE);
     try {
       guardaEscrita();
-      const d = await rpc('distribuir_da_lista', { p_lista: listaId, p_cnpjs: parte, p_carteira: carteira, p_tese: tese });
+      const d = await rpc('distribuir_da_lista', { p_lista: listaId, p_cnpjs: parte, p_carteira: carteira, p_tese: tese, p_prazo: prazo || null });
       for (const c of d?.criadas || []) criadas.push({ cnpj: c.cnpj, empresaId: c.empresaId, oportunidadeId: c.oportunidadeId });
       for (const p of d?.puladas || []) puladas.push({ ...p, ...(p.uid ? { executivo: nomeExecutivo(p.uid) } : {}) });
     } catch (e) {

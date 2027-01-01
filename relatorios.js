@@ -8,8 +8,12 @@
 // DECISÃO: follow-up de visita Realizada só entra se a visita NÃO tem oportunidade vinculada existente no store
 //          (concluirVisita já copia o próximo passo para a oportunidade -> evitaria alerta duplicado).
 //          "Visita posterior" = mesma carteira+empresa, data/hora posterior, status Agendada ou Realizada.
-// DECISÃO: "parado" usa dia(atualizadoEm); se ausente, dia(etapaEm); se ausente, dia(criadoEm).
-// DECISÃO: semProximaAcao.dias = dias desde a última atualização; data = "".
+// DECISÃO (etapa uso): "parado" conta do último CONTATO: o mais recente entre mudança de etapa, visita realizada e próxima ação
+//          cumprida (ultimoContatoEm). Editar o cadastro não conta. Sem nenhum deles, vale a criação.
+// DECISÃO (etapa uso): "sem próxima ação" só quando não há data de próxima ação, nem visita agendada de hoje em diante na empresa,
+//          nem tarefa aberta com prazo para a oportunidade ou a empresa.
+// DECISÃO (etapa uso): contrato com vários participantes conta UMA vez nos totais (totais.*ComParceiro). Por pessoa, o mesmo contrato
+//          aparece para cada um: essas linhas NÃO somam. Conversão do mês = ganhos ÷ (ganhos + perdidos) do mês, de 0 a 100%.
 // DECISÃO: contagem.total soma os itens das 8 listas (conflitos contam por grupo); cnpjPendentes não entra.
 // DECISÃO: CSV também protege texto iniciado por TAB ou CR (além de = + - @), recomendação OWASP.
 // DECISÃO: linhasOportunidades aceita `hoje` opcional (para diasNaEtapa); padrão = dia local atual.
@@ -271,7 +275,17 @@ function linhaVisita(ix, v) {
   };
 }
 
-function linhaOportunidade(ix, op, hoje) {
+// comissão por papel em texto: "Parceiro R$ 9.000,00 + Indicador R$ 1.000,00" (pid: só a da pessoa filtrada)
+function detalheComissao(op, pid = null) {
+  const m = new Map();
+  for (const p of participantes(op)) if (!pid || p.pid === pid) m.set(p.papel, round2((m.get(p.papel) || 0) + p.com));
+  return PAPEIS.filter((k) => m.has(k)).map((k) => `${CATEGORIAS_PARCEIRO[k].split(' ')[0]} ${fmtBRL(m.get(k))}`).join(' + ');
+}
+// com filtro de parceiro, as comissões são só as da pessoa; sem filtro, as de todos os participantes
+function comissaoVista(op, pid, papel = null, mensal = false) {
+  return round2(participantes(op).reduce((t, p) => t + ((!pid || p.pid === pid) && (!papel || p.papel === papel) ? (mensal ? p.comMensal : p.com) : 0), 0));
+}
+function linhaOportunidade(ix, op, hoje, pid = null) {
   const e = ix.empresa(op._carteira, op.empresaId);
   const et = etapaDe(op);
   const etapaEm = dia(op.etapaEm);
@@ -296,6 +310,7 @@ function linhaOportunidade(ix, op, hoje) {
     comissaoIndicadorPct: num(op.comissaoIndicadorPct), comissaoIndicadorEstimada: comissaoInd(op),
     comissaoIndicadorMensal: comissaoIndMensal(op),
     comissaoTotalEstimada: comissaoTotal(op), comissaoTotalMensal: comissaoTotalMensal(op),
+    comissaoVista: comissaoVista(op, pid), comissaoDetalhe: detalheComissao(op, pid), qtdParticipantes: new Set(participantes(op).map((p) => p.pid)).size,
     probabilidade: num(op.probabilidade),
     valorPonderado: ponderado(op), valorMensalPonderado: mensalPonderado(op),
     previsaoFechamento: str(op.previsaoFechamento), dataFechamento: str(op.dataFechamento),
@@ -316,7 +331,7 @@ export function linhasOportunidades(store, { executivo = null, parceiroId = null
     .filter((o) => P.op(o) && (!set || set.has(o.etapa)))
     .sort((a, b) => ordem(a) - ordem(b) || cmpRaw(a.previsaoFechamento, b.previsaoFechamento)
       || cmpTxt(nomeEmp(ix.empresa(a._carteira, a.empresaId)), nomeEmp(ix.empresa(b._carteira, b.empresaId))))
-    .map((o) => linhaOportunidade(ix, o, h));
+    .map((o) => linhaOportunidade(ix, o, h, parceiroId));
 }
 
 export function linhasVisitas(store, { executivo = null, de = '', ate = '' } = {}) {
@@ -386,6 +401,8 @@ export function relatorioMensal(store, filtro = {}) {
   const honorarioFechado = somar(fechados, (o) => o.honorarioEstimado);
   const mensalFechado = somar(fechados, (o) => o.valorMensal);
 
+  const com = (papel = null, mensal = false) => somar(fechados, (o) => comissaoVista(o, parceiroId, papel, mensal));
+  const comParc = fechados.filter((o) => participantes(o).length);
   const totais = {
     visitas: vis.length,
     visitasRealizadas: realizadas.length,
@@ -405,22 +422,20 @@ export function relatorioMensal(store, filtro = {}) {
     mensalFechado,
     arrFechado: round2(mensalFechado * 12),
     creditoFechado: somar(fechados, (o) => o.creditoEstimado),
-    // SPEC v3 §C: comissaoParceiroFechada = TOTAL dos 3 papéis (igual ao antigo quando não há sub/indicador).
-    comissaoParceiroFechada: somar(fechados, comissaoTotal),
-    comissaoParceiroMensalFechada: somar(fechados, comissaoTotalMensal),
-    comissaoTotalFechada: somar(fechados, comissaoTotal),
-    comissaoTotalMensalFechada: somar(fechados, comissaoTotalMensal),
-    comissaoPapelParceiro: somar(fechados, comissao),
-    comissaoPapelSubparceiro: somar(fechados, comissaoSub),
-    comissaoPapelIndicador: somar(fechados, comissaoInd),
-    comissaoPorPapel: { parceiro: somar(fechados, comissao), subparceiro: somar(fechados, comissaoSub),
-      indicador: somar(fechados, comissaoInd) },
-    comissaoMensalPorPapel: { parceiro: somar(fechados, comissaoMensal), subparceiro: somar(fechados, comissaoSubMensal),
-      indicador: somar(fechados, comissaoIndMensal) },
+    // comissões dos contratos fechados no mês, pelos participantes (com filtro de parceiro: só as dessa pessoa)
+    comissaoParceiroFechada: com(), comissaoParceiroMensalFechada: com(null, true),
+    comissaoTotalFechada: com(), comissaoTotalMensalFechada: com(null, true),
+    comissaoPapelParceiro: com('parceiro'), comissaoPapelSubparceiro: com('subparceiro'), comissaoPapelIndicador: com('indicador'),
+    comissaoPorPapel: { parceiro: com('parceiro'), subparceiro: com('subparceiro'), indicador: com('indicador') },
+    comissaoMensalPorPapel: { parceiro: com('parceiro', true), subparceiro: com('subparceiro', true), indicador: com('indicador', true) },
+    // cada contrato contado UMA vez, tenha 1, 2 ou 3 participantes
+    fechadosComParceiro: comParc.length, honorarioComParceiro: somar(comParc, (o) => o.honorarioEstimado), mensalComParceiro: somar(comParc, (o) => o.valorMensal),
+    fechadosSemParceiro: fechados.length - comParc.length, abertasComParceiro: abertas.filter((o) => participantes(o).length).length,
     ticketMedio: div2(honorarioFechado, fechados.length),
     cicloMedioDias: ciclos.length ? Math.round((ciclos.reduce((a, b) => a + b, 0) / ciclos.length) * 10) / 10 : null,
     perdidos: perdidos.length,
-    winRate: pct1(fechados.length, fechados.length + perdidos.length),
+    decididos: fechados.length + perdidos.length,
+    winRate: pct1(fechados.length, fechados.length + perdidos.length),   // conversão do mês
     ...blocoPipeline(abertas, periodo),
   };
 
@@ -533,12 +548,35 @@ export function relatorioMensal(store, filtro = {}) {
     porParceiro,
     porEtapa,
     visitas: ordenarVisitas(vis.map((v) => linhaVisita(ix, v))),
-    fechados: fechados.map((o) => linhaOportunidade(ix, o, hoje))
+    fechados: fechados.map((o) => linhaOportunidade(ix, o, hoje, parceiroId))
       .sort((a, b) => cmpRaw(a.dataFechamento, b.dataFechamento) || cmpTxt(a.empresa, b.empresa)),
-    perdidos: perdidos.map((o) => linhaOportunidade(ix, o, hoje))
+    perdidos: perdidos.map((o) => linhaOportunidade(ix, o, hoje, parceiroId))
       .sort((a, b) => cmpRaw(a.dataPerda, b.dataPerda) || cmpTxt(a.empresa, b.empresa)),
     motivosPerda,
   };
+}
+
+// Tela Parceiros (todo o período): por pessoa e no total. No total cada contrato entra uma vez; por pessoa, para cada participante.
+export function resumoParceiros(store, { executivo = null } = {}) {
+  const ix = indices(store), por = new Map(ix.parceiros.map((p) => [p._id, { ind: 0, ab: 0, gn: 0, hon: 0, men: 0, com: 0, comMen: 0 }]));
+  const tot = { ab: 0, gn: 0, hon: 0, men: 0, com: 0, comMen: 0, variosParticipantes: 0 };
+  for (const o of ix.oportunidades) {
+    if (executivo && o._carteira !== executivo) continue;
+    const ps = participantes(o), vistos = new Set();
+    if (!ps.length) continue;
+    const ganho = o.etapa === 'ganho', ab = aberta(o);
+    if (ganho) { tot.gn++; tot.hon += num(o.honorarioEstimado); tot.men += num(o.valorMensal); } else if (ab) tot.ab++;
+    for (const p of ps) {
+      const x = por.get(p.pid), primeira = !vistos.has(p.pid); vistos.add(p.pid);
+      if (ganho) { tot.com += p.com; tot.comMen += p.comMensal; }
+      if (!x) continue;
+      if (primeira) { x.ind++; if (ab) x.ab++; if (ganho) { x.gn++; x.hon += num(o.honorarioEstimado); x.men += num(o.valorMensal); } }
+      if (ganho) { x.com += p.com; x.comMen += p.comMensal; }
+    }
+    if (ganho && vistos.size > 1) tot.variosParticipantes++;
+  }
+  for (const x of [tot, ...por.values()]) for (const k of ['hon', 'men', 'com', 'comMen']) x[k] = round2(x[k]);
+  return { porPessoa: por, total: tot };
 }
 
 export function kpis(store, filtro) {
@@ -565,6 +603,62 @@ function ordenarVisitas(arr, soHora = false) {
   if (arr.length < 2) return arr;
   const re = rankDe(arr, 'empresa');
   return arr.sort((a, b) => (soHora ? 0 : cmpRaw(a.data, b.data)) || cmpRaw(a.hora, b.hora) || re.get(a.empresa) - re.get(b.empresa));
+}
+// Situação de acompanhamento de cada oportunidade aberta (contato, próximo compromisso). Monta 1 vez; cada consulta é O(1).
+export const ACAO_PRIMEIRO_CONTATO = 'Fazer o primeiro contato';
+export function acompanhamento(store, hoje) {
+  const h = hoje && RE_DIA.test(hoje) ? hoje : hojeLocal();
+  const realOp = new Map(), realEmp = new Map(), agEmp = new Map(), tarOp = new Map(), tarEmp = new Map();
+  const maior = (m, k, d) => { if (k && d > (m.get(k) || '')) m.set(k, d); }, menor = (m, k, d) => { if (k && d && (!m.has(k) || d < m.get(k))) m.set(k, d); };
+  for (const v of (store.visitas || [])) {
+    const d = str(v.data); if (!RE_DIA.test(d)) continue;
+    if (v.status === 'Realizada' && d <= h) { if (v.oportunidadeId) maior(realOp, v.oportunidadeId, d); else maior(realEmp, v.empresaId, d); }
+    else if (v.status === 'Agendada' && d >= h) menor(agEmp, v.empresaId, d);
+  }
+  for (const t of (store.delegacoes || [])) if (t.status === 'aberta' && t.prazo) { if (t.oportunidadeId) menor(tarOp, t.oportunidadeId, str(t.prazo)); else menor(tarEmp, t.empresaId, str(t.prazo)); }
+  const contato = (o) => [dia(o.ultimoContatoEm), realOp.get(o._id) || '', realEmp.get(o.empresaId) || ''].reduce((a, b) => (b > a ? b : a), '');
+  const ref = (o) => [contato(o), dia(o.etapaEm)].reduce((a, b) => (b > a ? b : a), '') || dia(o.criadoEm) || dia(o.atualizadoEm);
+  return {
+    visitaMarcada: (o) => agEmp.get(o.empresaId) || '', tarefaPrazo: (o) => tarOp.get(o._id) || tarEmp.get(o.empresaId) || '',
+    ultimoContato: contato, desde: ref, diasSemContato: (o) => { const d = ref(o); return d ? Math.max(0, diasEntre(d, h)) : null; },
+    parado(o) { const et = etapaDe(o), n = this.diasSemContato(o); return !!(et && et.aberta && et.diasParado != null && n != null && n > et.diasParado); },
+    semProximaAcao(o) { return !str(o.proximaAcaoData) && !this.visitaMarcada(o) && !this.tarefaPrazo(o); },
+    // em Prospecção, sem nenhum contato e sem visita marcada: está esperando o primeiro contato
+    primeiroContato(o) { return o.etapa === 'prospeccao' && !contato(o) && !this.visitaMarcada(o); },
+  };
+}
+// Próximos passos com data (próxima ação da oportunidade; próximo passo de visita sem oportunidade) para a Agenda e o Início.
+export function acoesComData(store, { executivo = null, de = '', ate = '' } = {}) {
+  const ix = indices(store), ac = acompanhamento(store, null), out = [];
+  const cabe = (d) => RE_DIA.test(d) && (!de || d >= de) && (!ate || d <= ate);
+  const item = (x, tipo, data, texto, titulo, primeiro = false) => ({ tipo, id: str(x._id), carteira: str(x._carteira), executivo: ix.nomeExec(x._carteira), empresaId: str(x.empresaId),
+    empresa: nomeEmp(ix.empresa(x._carteira, x.empresaId)), data, texto: texto || 'Próxima ação', titulo, primeiro });
+  for (const o of ix.oportunidades) {
+    if ((executivo && o._carteira !== executivo) || !aberta(o) || !cabe(str(o.proximaAcaoData))) continue;
+    out.push(item(o, 'oportunidade', str(o.proximaAcaoData), str(o.proximaAcao), tituloOp(o, ix.empresa(o._carteira, o.empresaId)), ac.primeiroContato(o)));
+  }
+  const ult = ultimasVisitas(ix.visitas);
+  for (const v of ix.visitas) {
+    if ((executivo && v._carteira !== executivo) || !passoSolto(ix, ult, v) || !cabe(str(v.proximoPassoData))) continue;
+    out.push(item(v, 'visita', str(v.proximoPassoData), str(v.proximoPasso), 'Combinado na visita de ' + fmtData(str(v.data))));
+  }
+  return out.sort((a, b) => cmpRaw(a.data, b.data) || cmpTxt(a.empresa, b.empresa));
+}
+const chaveVis = (v) => `${str(v.data)} ${str(v.hora)}`;
+// I-7: O(V) – maior "data hora" de visita Agendada/Realizada por carteira|empresa (mapa, sem laço aninhado).
+function ultimasVisitas(visitas) {
+  const m = new Map();
+  for (const w of visitas) {
+    if (w.status !== 'Agendada' && w.status !== 'Realizada') continue;
+    const k = `${w._carteira}|${w.empresaId}`, c = chaveVis(w), atual = m.get(k);
+    if (atual === undefined || c > atual) m.set(k, c);
+  }
+  return m;
+}
+// próximo passo que só está na visita: realizada, sem oportunidade e sem visita posterior na empresa
+function passoSolto(ix, ult, v) {
+  return v.status === 'Realizada' && RE_DIA.test(str(v.proximoPassoData)) && !(v.oportunidadeId && ix.oportunidade(v._carteira, v.oportunidadeId))
+    && !(ult.get(`${v._carteira}|${v.empresaId}`) > chaveVis(v));
 }
 // Os 5 números do Início (mesmas regras do painelHoje; P pode vir pronto). "Em andamento" = todas as oportunidades abertas do funil.
 export function painelMacro(store, hoje, { executivo = null, P = null, extras = [] } = {}) {
@@ -602,14 +696,14 @@ export function painelHoje(store, hoje, { executivo = null } = {}) {
       const et = etapaDe(op);
       b = { id: str(op._id), carteira: str(op._carteira), executivo: ix.nomeExec(op._carteira),
         executivoEmail: ix.emailExec(op._carteira), empresaId: str(op.empresaId), empresa: nomeEmp(e),
-        titulo: tituloOp(op, e), etapaNome: et ? et.nome : '' };
+        titulo: tituloOp(op, e), etapaNome: et ? et.nome : '', primeiro: ac.primeiroContato(op) };
       baseOp.set(op, b);
     }
     return { tipo: 'oportunidade', id: b.id, carteira: b.carteira, executivo: b.executivo, executivoEmail: b.executivoEmail,
-      empresaId: b.empresaId, empresa: b.empresa, titulo: b.titulo, etapaNome: b.etapaNome,
+      empresaId: b.empresaId, empresa: b.empresa, titulo: b.titulo, etapaNome: b.etapaNome, primeiro: b.primeiro,
       data: str(data), dias: num(dias), texto: str(texto) };
   };
-  const refAtualizacao = (op) => dia(op.atualizadoEm) || dia(op.etapaEm) || dia(op.criadoEm);
+  const ac = acompanhamento(store, h);
   const ordAlerta = ordenadorAlertas;
 
   // Follow-ups vencidos
@@ -618,19 +712,10 @@ export function painelHoje(store, hoje, { executivo = null } = {}) {
     const d = str(op.proximaAcaoData);
     if (RE_DIA.test(d) && d < h) followupsVencidos.push(itemOp(op, d, diasEntre(d, h), op.proximaAcao));
   }
-  const chaveVis = (v) => `${str(v.data)} ${str(v.hora)}`;
-  // I-7: O(V) – maior "data hora" de visita Agendada/Realizada por carteira|empresa (mapa, sem laço aninhado).
-  const ultimaVisita = new Map();
-  for (const w of ix.visitas) {
-    if (w.status !== 'Agendada' && w.status !== 'Realizada') continue;
-    const k = `${w._carteira}|${w.empresaId}`, c = chaveVis(w), atual = ultimaVisita.get(k);
-    if (atual === undefined || c > atual) ultimaVisita.set(k, c);
-  }
+  const ultimaVisita = ultimasVisitas(ix.visitas);
   for (const v of vis) {
     const d = str(v.proximoPassoData);
-    if (v.status !== 'Realizada' || !RE_DIA.test(d) || d >= h) continue;
-    if (v.oportunidadeId && ix.oportunidade(v._carteira, v.oportunidadeId)) continue; // coberto pela oportunidade
-    if (ultimaVisita.get(`${v._carteira}|${v.empresaId}`) > chaveVis(v)) continue; // há visita posterior
+    if (d >= h || !passoSolto(ix, ultimaVisita, v)) continue;
     const e = ix.empresa(v._carteira, v.empresaId);
     followupsVencidos.push({
       tipo: 'visita', id: str(v._id), carteira: str(v._carteira), executivo: ix.nomeExec(v._carteira), executivoEmail: ix.emailExec(v._carteira),
@@ -645,18 +730,14 @@ export function painelHoje(store, hoje, { executivo = null } = {}) {
   const semProximaAcao = [];
   const previsaoVencida = [];
   for (const op of abertas) {
-    const et = etapaDe(op);
-    const ref = refAtualizacao(op);
-    const desde = ref ? diasEntre(ref, h) : null;
-    if (et && et.diasParado != null && desde != null && desde > et.diasParado) {
-      parados.push(itemOp(op, ref, desde, `Sem atualização há ${desde} dias em "${et.nome}"`));
-    }
+    const desde = ac.diasSemContato(op);
+    if (ac.parado(op)) parados.push(itemOp(op, ac.desde(op), desde, `Sem contato há ${desde} dias em "${etapaDe(op).nome}"`));
     const pf = str(op.previsaoFechamento);
     if (RE_DIA.test(pf) && pf < h) {
       previsaoVencida.push(itemOp(op, pf, diasEntre(pf, h), 'Previsão de fechamento vencida'));
     }
-    if (!str(op.proximaAcaoData)) {
-      semProximaAcao.push(itemOp(op, '', desde == null ? 0 : Math.max(0, desde), 'Sem próxima ação definida'));
+    if (ac.semProximaAcao(op)) {
+      semProximaAcao.push(itemOp(op, '', desde || 0, 'Sem próxima ação definida'));
     }
   }
   ordAlerta(parados); ordAlerta(previsaoVencida); ordAlerta(semProximaAcao);
@@ -682,13 +763,15 @@ export function painelHoje(store, hoje, { executivo = null } = {}) {
   }
   conflitosCnpj.sort((a, b) => cmpRaw(a.cnpj, b.cnpj));
 
-  const cnpjPendentes = ix.empresas.filter((e) => ex(e) && e.cnpjStatus === 'pendente').length;
+  const cnpjPendentes = ix.empresas.filter((e) => ex(e) && e.cnpj && e.cnpjStatus === 'pendente').length;
   const total = visitasHoje.length + visitasAmanha.length + visitasAtrasadas.length + followupsVencidos.length
     + parados.length + previsaoVencida.length + semProximaAcao.length + conflitosCnpj.length;
 
   return {
     visitasHoje, visitasAmanha, visitasAtrasadas, followupsVencidos, parados, previsaoVencida, semProximaAcao,
-    conflitosCnpj, cnpjPendentes, contagem: { total },
+    conflitosCnpj, cnpjPendentes, faltaCnpj: ix.empresas.filter((e) => ex(e) && !e.cnpj).length,
+    primeiroContato: abertas.filter((o) => ac.primeiroContato(o)).map((o) => itemOp(o, str(o.proximaAcaoData), 0, o.proximaAcao)),
+    acoesHoje: acoesComData(store, { executivo, de: h, ate: h }), contagem: { total },
   };
 }
 
@@ -756,6 +839,7 @@ export const COLUNAS = Object.freeze({
     T('indicador', 'Indicador'), T('comissaoIndicadorPct', '% ind', 'pct'),
     T('comissaoIndicadorEstimada', 'Comissão ind (R$)', 'moeda'),
     T('comissaoTotalEstimada', 'Comissão total (R$)', 'moeda'), T('comissaoTotalMensal', 'Comissão total mensal (R$)', 'moeda'),
+    T('comissaoDetalhe', 'Comissão por papel'), T('qtdParticipantes', 'Nº de participantes', 'numero'),
     T('probabilidade', 'Probabilidade (%)', 'pct'),
     T('valorPonderado', 'Valor ponderado (R$)', 'moeda'), T('valorMensalPonderado', 'Mensal ponderado (R$)', 'moeda'),
     T('previsaoFechamento', 'Previsão de fechamento', 'data'), T('dataFechamento', 'Data de fechamento', 'data'),
@@ -768,7 +852,7 @@ export const COLUNAS = Object.freeze({
     T('nome', 'Executivo'), T('email', 'E-mail'), T('visitas', 'Visitas', 'numero'), T('visitasRealizadas', 'Visitas realizadas', 'numero'),
     T('fechados', 'Contratos fechados', 'numero'), T('honorarioFechado', 'Honorário fechado (R$)', 'moeda'),
     T('mensalFechado', 'Mensal fechado (R$)', 'moeda'), T('perdidos', 'Perdidos', 'numero'),
-    T('winRate', 'Taxa de ganho (%)', 'pct'), T('pipelineAbertas', 'Oportunidades abertas', 'numero'),
+    T('winRate', 'Conversão: ganhos ÷ decididos (%)', 'pct'), T('pipelineAbertas', 'Oportunidades abertas', 'numero'),
     T('pipelinePonderado', 'Pipeline ponderado (R$)', 'moeda'),
     T('pipelineMensalPonderado', 'Mensal ponderado (R$)', 'moeda'),
   ],
@@ -776,7 +860,7 @@ export const COLUNAS = Object.freeze({
     T('nome', 'Parceiro'), T('categoriaNome', 'Categoria'), T('indicacoes', 'Indicações no mês', 'numero'),
     T('contasComoParceiro', 'Contas como parceiro', 'numero'), T('contasComoSubparceiro', 'Contas como subparceiro', 'numero'),
     T('contasComoIndicador', 'Contas como indicador', 'numero'), T('fechados', 'Contratos fechados', 'numero'),
-    T('honorarioFechado', 'Honorário das contas (R$)', 'moeda'), T('mensalFechado', 'Mensal fechado (R$)', 'moeda'),
+    T('honorarioFechado', 'Honorário das contas em que participa (R$)', 'moeda'), T('mensalFechado', 'Mensal fechado (R$)', 'moeda'),
     T('comissaoPrevista', 'Comissão estimada total (R$)', 'moeda'),
     T('comissaoMensalPrevista', 'Comissão mensal prevista (R$)', 'moeda'),
     T('pipelineAbertas', 'Oportunidades abertas', 'numero'), T('pipelinePonderado', 'Pipeline ponderado (R$)', 'moeda'),
@@ -794,6 +878,14 @@ export const COLUNAS = Object.freeze({
   motivosPerda: [T('motivo', 'Motivo da perda'), T('quantidade', 'Quantidade', 'numero'), T('pct', 'Percentual (%)', 'pct')],
 });
 
+// CSV "Por parceiro" com a linha do total certo: o mesmo contrato aparece em cada participante, então as linhas não somam.
+export function csvPorParceiro(r) {
+  const t = r.totais, ls = (r.porParceiro || []).map((l) => ({ ...l, parceiroId: undefined }));
+  ls.push({ nome: 'TOTAL DO MÊS (cada contrato contado 1 vez, não some as linhas acima)', fechados: t.fechados, honorarioFechado: t.honorarioFechado, mensalFechado: t.mensalFechado,
+    comissaoPrevista: t.comissaoTotalFechada, comissaoMensalPrevista: t.comissaoTotalMensalFechada, pipelineAbertas: t.pipelineAbertas, pipelinePonderado: t.pipelinePonderado, indicacoes: t.novasOportunidades });
+  return gerarCSV(ls, COLUNAS.porParceiro);
+}
+
 // Totais do relatório como linhas {indicador, valor} (para exibir/exportar o bloco de cards). Usa fmtBRL só p/ exibição.
 export const ROTULOS_TOTAIS = Object.freeze({
   visitas: 'Visitas no mês', visitasRealizadas: 'Visitas realizadas', visitasCanceladas: 'Visitas canceladas',
@@ -808,8 +900,10 @@ export const ROTULOS_TOTAIS = Object.freeze({
   comissaoTotalFechada: 'Comissão total (R$)', comissaoTotalMensalFechada: 'Comissão total mensal (R$)',
   comissaoPapelParceiro: 'Comissão – parceiros (R$)', comissaoPapelSubparceiro: 'Comissão – subparceiros (R$)',
   comissaoPapelIndicador: 'Comissão – indicadores (R$)',
-  ticketMedio: 'Ticket médio (R$)', cicloMedioDias: 'Ciclo médio (dias)', perdidos: 'Perdidos',
-  winRate: 'Taxa de ganho (%)', pipelineAbertas: 'Oportunidades abertas', pipelineCredito: 'Pipeline – crédito (R$)',
+  ticketMedio: 'Ticket médio (R$)', cicloMedioDias: 'Ciclo médio (dias)', perdidos: 'Perdidos', decididos: 'Decididos no mês (ganhos + perdidos)',
+  fechadosComParceiro: 'Contratos fechados com parceiro (cada um contado 1 vez)', honorarioComParceiro: 'Honorário gerado com parceiros (R$)',
+  mensalComParceiro: 'Mensal fechado com parceiros (R$)', fechadosSemParceiro: 'Contratos fechados sem parceiro', abertasComParceiro: 'Oportunidades abertas com parceiro',
+  winRate: 'Conversão do mês: ganhos ÷ (ganhos + perdidos) (%)', pipelineAbertas: 'Oportunidades abertas', pipelineCredito: 'Pipeline – crédito (R$)',
   pipelineHonorario: 'Pipeline – honorário (R$)', pipelinePonderado: 'Pipeline ponderado (R$)',
   pipelineMensal: 'Pipeline – mensal (R$)', pipelineMensalPonderado: 'Pipeline mensal ponderado (R$)',
   previstosNoMes: 'Previstos para o mês', previstosNoMesPonderado: 'Previstos no mês – ponderado (R$)',
