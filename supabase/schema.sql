@@ -2552,9 +2552,9 @@ create or replace function crm_priv.campos_voltar(p_tabela text) returns text[]
 language sql immutable set search_path = '' as $$
   select case p_tabela
     when 'empresas' then array['cnpj', 'razao_social', 'nome_fantasia', 'situacao', 'cnae', 'cnae_descricao', 'porte', 'natureza_juridica', 'municipio', 'uf', 'telefone', 'email', 'regime_tributario',
-      'ano_regime', 'regime_ecf', 'ano_ecf', 'simples', 'mei', 'socios', 'segmento', 'contatos', 'parceiro_origem_id', 'data_indicacao', 'observacoes']
+      'ano_regime', 'regime_ecf', 'ano_ecf', 'simples', 'mei', 'socios', 'segmento', 'contatos', 'parceiro_origem_id', 'data_indicacao', 'observacoes', 'endereco']
     when 'oportunidades' then array['titulo', 'probabilidade', 'previsao_fechamento', 'proposta_link', 'proposta_valor', 'data_fechamento', 'data_perda', 'motivo_perda', 'motivo_perda_texto',
-      'proxima_acao', 'proxima_acao_data', 'observacoes']
+      'proxima_acao', 'proxima_acao_data', 'observacoes', 'ultimo_contato_em', 'ultimo_contato']
     when 'visitas' then array['data', 'hora', 'tipo', 'status', 'objetivo', 'local', 'resultado', 'proximo_passo', 'proximo_passo_data', 'motivo_cancelamento']
     when 'parceiros' then array['nome', 'categoria', 'parceiro_pai_id', 'empresa', 'tipo', 'municipio', 'uf', 'telefone', 'email', 'comissao_pct', 'ativo', 'observacoes']
     when 'delegacoes' then array['titulo', 'descricao', 'prazo', 'prioridade', 'comentario_conclusao']

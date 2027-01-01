@@ -1579,6 +1579,7 @@ async function rodarSincronizacao(completa) {
   } catch (e) {
     if (ger !== _geracao) return;
     const x = traduzirErro(e);
+    if (_estado.estado === 'offline' && x?.code !== 'offline') setEstado('pronto', { mensagem: x?.message || '' });   // a rede voltou; o problema é outro
     // desativado (ou acesso retirado) com o tempo real caído: refaz a entrada, que esvazia a tela e avisa
     if (x?.extra?.motivo === 'sem_acesso' && _sessao) await iniciarSessao(_sessao, { forcar: true }).catch(() => {});
   }

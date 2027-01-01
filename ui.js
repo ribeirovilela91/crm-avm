@@ -2208,7 +2208,7 @@ function cardHistorico(tab, id, aberto = false) {
     const acao = h.acao === 'excluir' ? 'excluiu ' + (oQue || 'o registro') : h.acao === 'restaurar' ? 'restaurou a empresa excluída' : 'alterou' + (oQue ? ' ' + oQue : '');
     return el('div', { class: 'hist', 'data-id': String(h.id) }, el('div', { class: 'hq' }, el('b', null, h.porNome || 'Sistema'), ' ' + acao, el('span', { class: 'sub' }, ' · ' + quandoHist(h.em))),
       h.acao !== 'editar' ? null : Object.keys(h.antes).map(k => el('div', { class: 'hc' }, el('div', { class: 'ht' }, el('span', { class: 'hk' }, ROT_HIST[k] || k), ': ', textoHist(valorHist(k, h.antes[k])), ' → ', textoHist(valorHist(k, h.depois[k]))),
-        h.volta.includes(k) ? btn('Voltar este valor', () => voltar(h, k), 'sm ghost w') : null)));
+        h.volta.includes(k) && !(k === 'cnpj' && !h.antes.cnpj) ? btn('Voltar este valor', () => voltar(h, k), 'sm ghost w') : null)));
   };
   const corpo = H.erro ? el('div', { class: 'geral', role: 'alert' }, H.erro)
     : !H.itens ? (H.lendo ? el('p', { class: 'vazio' }, 'Carregando…') : btn('Ver alterações', () => { ler(); renderPainel(); }, 'sm'))
