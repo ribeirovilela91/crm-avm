@@ -135,9 +135,11 @@ export function toast(t) { const x = $('#toast'); x.textContent = t; x.classList
 
 // ───────── menus suspensos (popover) ─────────
 let menuAberto = null, aoFecharMenu = null;
+// tudo que abre por cima da tela avisa aqui: o botão voltar do navegador fecha uma camada por vez (ver "botão voltar" no ui.js)
+export const avisarCamadas = () => document.dispatchEvent(new Event('camadas'));
 export function menuEstaAberto() { return !!(menuAberto && menuAberto.isConnected); }
 export function fecharMenu() {
-  if (menuAberto) { menuAberto.remove(); menuAberto = null; const f = aoFecharMenu; aoFecharMenu = null; f?.(); document.dispatchEvent(new Event('menufechado')); }
+  if (menuAberto) { menuAberto.remove(); menuAberto = null; const f = aoFecharMenu; aoFecharMenu = null; f?.(); document.dispatchEvent(new Event('menufechado')); avisarCamadas(); }
 }
 export function abrirMenu(ancora, itens, { classe = '', alinhar = 'direita', onFechar = null, conteudo = null } = {}) {
   const jaEra = menuAberto && menuAberto._ancora === ancora;
@@ -161,7 +163,7 @@ export function abrirMenu(ancora, itens, { classe = '', alinhar = 'direita', onF
   let top = b.bottom + 6;
   if (top + h > innerHeight - 8 && b.top - h - 6 > 8) top = b.top - h - 6;
   mn.style.left = (left + scrollX) + 'px'; mn.style.top = (top + scrollY) + 'px';
-  menuAberto = mn; aoFecharMenu = onFechar;
+  menuAberto = mn; aoFecharMenu = onFechar; avisarCamadas();
   setTimeout(() => (mn.querySelector('input,select,button,a'))?.focus(), 0);
   return mn;
 }
@@ -172,7 +174,7 @@ export const pilha = [];
 export function abrirModal({ titulo, corpo, rodape = [], tamanho = '', form = null, onFechar = null }) {
   const h2 = el('h2', { id: 'mt' + (pilha.length + 1) }, titulo);
   const m = { form, onFechar, fechar: null, root: null };
-  const fechar = () => { if (m.antesDeFechar && m.antesDeFechar() === false) return; const i = pilha.indexOf(m); if (i >= 0) pilha.splice(i, 1); m.root.remove(); m.onFechar?.(); };
+  const fechar = () => { if (m.antesDeFechar && m.antesDeFechar() === false) return; const i = pilha.indexOf(m); if (i >= 0) pilha.splice(i, 1); m.root.remove(); avisarCamadas(); m.onFechar?.(); };
   m.fechar = fechar;
   // fechar pela mão da pessoa (X, Cancelar, Esc): o formulário pode perguntar antes (m.antesDeDescartar)
   m.pedirFechar = () => { if (!m.antesDeDescartar || m.antesDeDescartar() !== false) fechar(); };
@@ -182,7 +184,7 @@ export function abrirModal({ titulo, corpo, rodape = [], tamanho = '', form = nu
     rodape.length ? el('footer', null, rodape) : null);
   m.root = el('div', { class: 'overlay', onmousedown: ev => { if (ev.target === m.root) m._baixo = true; }, onclick: ev => { if (ev.target === m.root && m._baixo && !m.form) fechar(); m._baixo = false; } }, box);
   m.box = box;
-  pilha.push(m);
+  pilha.push(m); avisarCamadas();
   $('#modais').append(m.root);
   setTimeout(() => (box.querySelector('.corpo input:not([type=hidden]):not([type=checkbox]),.corpo select,.corpo textarea') || box.querySelector('footer button'))?.focus(), 0);
   return m;

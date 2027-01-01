@@ -661,7 +661,7 @@ const _retornoUrl = (() => {
     for (const k of ['code', 'error', 'error_code', 'error_description', 'type']) q.delete(k);
     const resto = q.toString();
     const hash = (erro || tokensNoHash) ? '' : loc.hash;
-    try { globalThis.history?.replaceState?.(null, '', loc.pathname + (resto ? '?' + resto : '') + hash); } catch (e) { /* ok */ }
+    try { globalThis.history?.replaceState?.(globalThis.history.state, '', loc.pathname + (resto ? '?' + resto : '') + hash); } catch (e) { /* ok */ }
     return { code, erro, convite, ignorado: tokensNoHash && !code && !convite };
   } catch (e) { return null; }
 })();
@@ -2536,7 +2536,7 @@ export async function municipiosDaLista(listaId, uf = '') {
 }
 // Busca filtrada no servidor (estado inteiro sem baixar tudo).
 // filtros: { uf, municipio, regimes:[...], porte, cnae (prefixo), matrizFilial, texto (nome/CNPJ), status: 'livre'|'distribuida'|'descartada' }
-// -> { total, curto (texto genérico demais: nada foi procurado), itens:[{...COLUNAS_LISTA, status, carteira}] }
+// -> { total, maisDe (há MAIS do que total: a contagem parou no teto; temMais diz se existe próxima página), curto (texto genérico demais: nada foi procurado), itens:[{...COLUNAS_LISTA, status, carteira}] }
 export async function buscarNaLista(listaId, filtros = {}, { pagina = 0, porPagina = 50 } = {}) {
   exigirListas();
   const f = filtros || {};
@@ -2551,7 +2551,7 @@ export async function buscarNaLista(listaId, filtros = {}, { pagina = 0, porPagi
     p_matriz_filial: str(f.matrizFilial) || null, p_texto: str(f.texto) || null, p_status: str(f.status) || null,
     p_limite: lim, p_offset: off,
   }, { escrita: false });
-  return { total: Number(d?.total) || 0, curto: !!d?.curto, itens: (d?.itens || []).map((r) => ({ ...itemDeLinhaLista(r), status: r.status || 'livre', carteira: r.carteira_id || null })) };
+  return { total: Number(d?.total) || 0, maisDe: !!d?.maisDe, temMais: !!d?.temMais, curto: !!d?.curto, itens: (d?.itens || []).map((r) => ({ ...itemDeLinhaLista(r), status: r.status || 'livre', carteira: r.carteira_id || null })) };
 }
 export async function indicadoresListaServidor(listaId) {
   exigirListas();

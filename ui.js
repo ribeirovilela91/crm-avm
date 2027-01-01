@@ -9,7 +9,7 @@ import {
   $, $$, el, ico, preencherIcones, btn, ibtn, tag, sel, linkExt, num, brl, pct, dt, curto, money, nEdit, pEdit, digitos, nParse,
   MESES, MES3, DSEM, DSEML, diaSemana, normBusca, iniciais, quandoRel, toast, abrirMenu, fecharMenu, menuEstaAberto,
   pilha, abrirModal, confirmar, aviso, novoForm, fid, opcoes, campo, mascaraCnpj, secao, lerRaw, setRaw, limparErros, setErros, errosDe,
-  barrasH, colunas,
+  barrasH, colunas, avisarCamadas,
 } from './ui-kit.js';
 
 {
@@ -1417,9 +1417,9 @@ const vazioBonito = (titulo, texto, { icone = 'ok', neutro = false, acoes = [] }
 // ───────────────────────── painel lateral (fichas) ─────────────────────────
 function abrirPainel(tipo, id, aba = null) {
   S.painel = { tipo, id, aba: aba || (S.painel?.tipo === tipo && S.painel?.id === id ? S.painel.aba : 'resumo') };
-  renderPainel(); $('#painel .ph button')?.focus();
+  renderPainel(); $('#painel .ph button')?.focus(); avisarCamadas();
 }
-function fecharPainel() { S.painel = null; const p = $('#painel'); p.hidden = true; p.replaceChildren(); $('#veuPainel').hidden = true; }
+function fecharPainel() { if (S.painel) avisarCamadas(); S.painel = null; const p = $('#painel'); p.hidden = true; p.replaceChildren(); $('#veuPainel').hidden = true; }
 function dl(pares) {
   return el('dl', { class: 'dl' }, pares.filter(p => p && p[1] !== '' && p[1] != null).map(([k, v]) => [el('dt', null, k), el('dd', null, v)]));
 }
@@ -1793,11 +1793,11 @@ function pendencias(P) {
   return arr;
 }
 function itemPend(x) {
-  const abrir = () => x.tipo === 'tarefa' ? (location.hash = '#tarefas') : abrirPainel(x.tipo === 'visita' ? 'visita' : 'oportunidade', x.id);
+  const abrir = () => x.tipo === 'tarefa' ? (irRota('#tarefas')) : abrirPainel(x.tipo === 'visita' ? 'visita' : 'oportunidade', x.id);
   const t0 = x.tipos[0];
   const sub = [semEmp(x.titulo, x.empresa), x.etapaNome, x.texto ? 'Ação: ' + x.texto : '', (gestor() && !exec()) ? x.executivo : ''].filter(Boolean).join(' · ');
   let acao;
-  if (t0 === 'tar') acao = gestor() ? btn('Ver tarefas', () => { location.hash = '#tarefas'; }, 'sm') : btn('Concluir', () => formConcluirTarefa(x.id), 'sm pri');
+  if (t0 === 'tar') acao = gestor() ? btn('Ver tarefas', () => { irRota('#tarefas'); }, 'sm') : btn('Concluir', () => formConcluirTarefa(x.id), 'sm pri');
   else if (t0 === 'atr') acao = btn('Registrar resultado', () => formConcluir(x.id), (x.primeiro ? 'sm pri w' : 'sm w'));
   else if (x.tipo === 'visita') { const vv = visita(x.id); acao = btn('Agendar retorno', () => formVisita(null, { empresaId: vv?.empresaId || '', oportunidadeId: vv?.oportunidadeId || '' }), 'sm w'); }
   else acao = btn(t0 === 'sem' ? 'Definir ação' : 'Atualizar', () => formOportunidade(x.id), 'sm w');
@@ -1885,10 +1885,10 @@ function telaInicio() {
   const num5 = (k, rot, icone, valor, rodape, ir, ruim = false) => el('button', { type: 'button', class: 'kpi kbt', 'data-m': k, onclick: ir }, el('span', { class: 'l' }, el('span', { class: 'ico' }, ico(icone)), rot),
     el('b', { class: 'v' }, String(valor)), el('span', { class: 'd' + (ruim ? ' venc' : '') }, rodape));
   const macro = el('div', { class: 'kpis k5', 'aria-label': 'Resumo' },
-    num5('neg', 'Em andamento', 'funil', M.negociacao, curto(M.negociacaoValor) + ' em honorários', () => { location.hash = '#funil'; }),
-    num5('fec', 'Fechados no mês', 'trofeu', M.fechados, curto(M.fechadosValor) + ' em honorários', () => { Object.assign(S.rel, { ano: Number(h.slice(0, 4)), mes: Number(h.slice(5, 7)) }); location.hash = '#relatorios'; }),
-    num5('vis', 'Próximas visitas', 'cal', M.visitas, M.visitasHoje ? `em 7 dias · ${n0(M.visitasHoje)} hoje` : 'em 7 dias', () => { Object.assign(S.vis, { modo: 'lista', status: 'Agendada', de: h, ate: M.visitasAte }); location.hash = '#agenda'; }),
-    num5('tar', 'Tarefas abertas', 'check', M.tarefas, M.tarefasVencidas ? plural(M.tarefasVencidas, 'vencida', 'vencidas') : 'nenhuma vencida', () => { if (gestor()) { S.tar = { f: 'abertas', aba: 'todas' }; location.hash = '#tarefas'; } else irPara('h-tar'); }, !!M.tarefasVencidas),
+    num5('neg', 'Em andamento', 'funil', M.negociacao, curto(M.negociacaoValor) + ' em honorários', () => { irRota('#funil'); }),
+    num5('fec', 'Fechados no mês', 'trofeu', M.fechados, curto(M.fechadosValor) + ' em honorários', () => { Object.assign(S.rel, { ano: Number(h.slice(0, 4)), mes: Number(h.slice(5, 7)) }); irRota('#relatorios'); }),
+    num5('vis', 'Próximas visitas', 'cal', M.visitas, M.visitasHoje ? `em 7 dias · ${n0(M.visitasHoje)} hoje` : 'em 7 dias', () => { Object.assign(S.vis, { modo: 'lista', status: 'Agendada', de: h, ate: M.visitasAte }); irRota('#agenda'); }),
+    num5('tar', 'Tarefas abertas', 'check', M.tarefas, M.tarefasVencidas ? plural(M.tarefasVencidas, 'vencida', 'vencidas') : 'nenhuma vencida', () => { if (gestor()) { S.tar = { f: 'abertas', aba: 'todas' }; irRota('#tarefas'); } else irPara('h-tar'); }, !!M.tarefasVencidas),
     num5('par', 'Negócios parados', 'relogio', M.parados, M.parados ? 'sem novidade há dias' : 'tudo andando', () => { S.pendTipo = 'par'; render(); irPara('h-pend'); }, !!M.parados));
   return el('div', null, head, macro,
     el('div', { class: 'grid2 ini' }, el('div', { class: 'stack' }, cAgenda, cTar), el('div', { class: 'stack' }, cPend, cAlt, cConf, cRank)));
@@ -1930,7 +1930,7 @@ function abrirAlt(a) {
   if (a.tabela === 'oportunidade_teses' || a.tabela === 'oportunidade_participantes') { const oid = (a.depois.oportunidadeId || a.antes.oportunidadeId); if (oport(oid)) return abrirPainel('oportunidade', oid); }
   const tipo = { empresas: 'empresa', oportunidades: 'oportunidade', visitas: 'visita', parceiros: 'parceiro' }[a.tabela];
   if (tipo && ({ empresa, oportunidade: oport, visita, parceiro })[tipo](a.registroId)) abrirPainel(tipo, a.registroId);
-  else if (a.tabela === 'delegacoes') location.hash = '#tarefas';
+  else if (a.tabela === 'delegacoes') irRota('#tarefas');
 }
 function itemAlteracao(a, { comCarteira = false } = {}) {
   const { acao, det } = resumoAlt(a);
@@ -2570,7 +2570,7 @@ function telaMinhasTarefas(F) {
 }
 function telaTarefas() {
   const h = D.hojeISO(), ex = exec();
-  if (!gestor()) { location.hash = '#inicio'; return el('div'); }
+  if (!gestor()) { location.replace('#inicio'); return el('div'); }   // troca a entrada: voltar não cai aqui de novo
   const F = S.tar || (S.tar = { f: 'abertas' });
   if (F.aba === 'minhas' && dono()) return telaMinhasTarefas(F);
   const minhas = abaTar(F) === 'todas' ? extrasG() : [], todas = tarefas().filter(t => !ex || t._carteira === ex);   // "Todas" = o que o número do Início soma
@@ -2602,7 +2602,7 @@ function abrirBusca() {
   const res = el('div', { class: 'gres', role: 'listbox' });
   let itens = [], selI = 0;
   const m = { busca: true, form: null, fechar: null, root: null };
-  const fechar = () => { const i = pilha.indexOf(m); if (i >= 0) pilha.splice(i, 1); m.root.remove(); };
+  const fechar = () => { const i = pilha.indexOf(m); if (i >= 0) pilha.splice(i, 1); m.root.remove(); avisarCamadas(); };
   m.fechar = fechar;
   function buscar() {
     const q = normBusca(inp.value), qd = digitos(inp.value);
@@ -2617,7 +2617,7 @@ function abrirBusca() {
     } else {
       out.push({ h: 'Ir para' });
       [['inicio', 'Início', 'home'], ['agenda', 'Agenda', 'cal'], ['funil', 'Funil', 'funil'], ['empresas', 'Empresas', 'predio'], ['parceiros', 'Parceiros', 'aperto'], ['relatorios', 'Relatórios', 'grafico']]
-        .forEach(([r, t, ic]) => out.push({ ic, t, s: '', go: () => { location.hash = '#' + r; } }));
+        .forEach(([r, t, ic]) => out.push({ ic, t, s: '', go: () => { irRota('#' + r); } }));
     }
     itens = out.filter(x => !x.h); selI = 0;
     res.replaceChildren(...(out.length ? out.map(x => x.h ? el('div', { class: 'gh' }, x.h) : el('button', { type: 'button', class: 'gi', role: 'option', onclick: () => { fechar(); x.go(); } },
@@ -2633,7 +2633,7 @@ function abrirBusca() {
   });
   const box = el('div', { class: 'gbusca', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Busca' }, el('div', { class: 'gin' }, ico('busca'), inp, el('kbd', null, 'Esc')), res);
   m.root = el('div', { class: 'overlay', onclick: ev => { if (ev.target === m.root) fechar(); } }, box);
-  pilha.push(m); $('#modais').append(m.root);
+  pilha.push(m); $('#modais').append(m.root); avisarCamadas();
   buscar(); setTimeout(() => inp.focus(), 0);
 }
 
@@ -2875,7 +2875,7 @@ const TETO_EXPORT = 10000;   // linhas por arquivo: acima disso o celular trava 
 async function exportarLista() {
   const f = S.lis, linhas = [], total = f.res?.total || 0;
   if (!total) return aviso('Exportar', 'Nenhuma empresa com estes filtros.');
-  if (total > TETO_EXPORT && !await confirmar('Exportar só uma parte?', `O filtro tem ${n0(total)} empresas e cada arquivo leva no máximo ${n0(TETO_EXPORT)} (as primeiras, por cidade). Para levar tudo, filtre por estado, cidade ou regime e exporte em partes.`, { ok: `Exportar as primeiras ${n0(TETO_EXPORT)}` })) return;
+  if ((total > TETO_EXPORT || f.res.maisDe) && !await confirmar(f.res.maisDe ? 'Exportar?' : 'Exportar só uma parte?', `O filtro tem ${f.res.maisDe ? 'mais de ' : ''}${n0(total)} empresas e cada arquivo leva no máximo ${n0(TETO_EXPORT)} (as primeiras, por cidade). Para levar tudo, filtre por estado, cidade ou regime e exporte em partes.`, { ok: f.res.maisDe ? 'Exportar' : `Exportar as primeiras ${n0(TETO_EXPORT)}` })) return;
   toast('Preparando o arquivo…');
   try {
     for (let p = 0; p < TETO_EXPORT / 500; p++) { const r = await D.buscarNaLista(f.lista, filtrosLista(), { pagina: p, porPagina: 500 }); linhas.push(...r.itens); if (r.itens.length < 500) break; }
@@ -3042,13 +3042,13 @@ function telaListas() {
     podeDist ? btn(`Distribuir${nSel ? ' (' + nSel + ')' : ''}`, formDistribuir, 'pri', { disabled: !nSel, icone: 'users' }) : null,
     f.status === 'descartada' ? (podeDist ? btn(`Reativar${nSel ? ' (' + nSel + ')' : ''}`, reativarSel, '', { disabled: !nSel }) : null) : btn(`Descartar${nSel ? ' (' + nSel + ')' : ''}`, descartarSel, 'ghost', { disabled: !nSel }),
     nSel ? btn('Limpar seleção', () => { f.sel = new Set(); render(); }, 'sm ghost') : null) : null;
-  const total = res?.total || 0, ini = f.pagina * POR_PAG;
+  const total = res?.total || 0, ini = f.pagina * POR_PAG, mais = !!res?.maisDe, fim = mais ? !res.temMais : ini + POR_PAG >= total;   // mais: a contagem parou no teto
   const pag = total > POR_PAG ? el('div', { class: 'tbar pag' },
     btn('Primeira', () => { f.pagina = 0; buscarListaUi(); }, 'sm ghost so-pc', { disabled: f.pagina === 0 }),
     btn('Anterior', () => { f.pagina--; buscarListaUi(); }, 'sm', { disabled: f.pagina === 0 }),
-    el('span', { class: 'contagem' }, `${n0(ini + 1)}–${n0(Math.min(ini + POR_PAG, total))} de ${n0(total)}`),
-    btn('Próxima', () => { f.pagina++; buscarListaUi(); }, 'sm', { disabled: ini + POR_PAG >= total }),
-    btn('Última', () => { f.pagina = Math.ceil(total / POR_PAG) - 1; buscarListaUi(); }, 'sm ghost so-pc', { disabled: ini + POR_PAG >= total })) : (total ? el('p', { class: 'contagem' }, plural(total, 'empresa', 'empresas')) : null);
+    el('span', { class: 'contagem' }, `${n0(ini + 1)}–${n0(mais ? ini + itens.length : Math.min(ini + POR_PAG, total))} de ${mais ? 'mais de ' : ''}${n0(total)}`),
+    btn('Próxima', () => { f.pagina++; buscarListaUi(); }, 'sm', { disabled: fim }),
+    mais ? el('span', { class: 'contagem' }, 'Filtre por estado ou cidade para ver o total exato.') : btn('Última', () => { f.pagina = Math.ceil(total / POR_PAG) - 1; buscarListaUi(); }, 'sm ghost so-pc', { disabled: fim })) : (total ? el('p', { class: 'contagem' }, plural(total, 'empresa', 'empresas')) : null);
   const corpo = f.erro ? el('div', { class: 'geral', role: 'alert' }, f.erro)
     : (!res && f.carregando) ? el('div', { class: 'load' }, el('div', { class: 'spin' }), el('p', null, 'Buscando…'))
     : res?.curto ? el('div', { class: 'card' }, vazioBonito('Digite ao menos 3 letras do nome da empresa', 'Palavras comuns, como "ltda", "me" e "brasil", não contam. Também dá para buscar pelos números do CNPJ.', { icone: 'busca', neutro: true }))
@@ -3250,20 +3250,77 @@ function menuUsuario(ev) {
     podeApelido() && !S.demo ? { texto: 'Renomear carteira', icone: 'lapis', acao: () => formApelido(null, { uid: exec() }) } : null,
     podeCarteiras() ? { texto: 'Carteiras gerenciadas', icone: 'users', acao: modalCarteiras } : null,
     gestor() ? { texto: S.mostrarInativas ? 'Ocultar carteiras inativas' : 'Mostrar carteiras inativas', icone: 'filtro', acao: () => { S.mostrarInativas = !S.mostrarInativas; render(); } } : null,
-    dono() && !S.demo ? { texto: 'Usuários e acessos', icone: 'users', acao: () => { location.hash = '#usuarios'; } } : null,
+    dono() && !S.demo ? { texto: 'Usuários e acessos', icone: 'users', acao: () => { irRota('#usuarios'); } } : null,
     me() && !S.demo ? { texto: 'Alterar meu nome', icone: 'lapis', acao: formMeuNome } : null,
     me() && !S.demo ? { texto: 'Trocar senha', icone: 'repete', acao: formTrocarSenha } : null,
     me() ? '-' : null,
     me() ? { texto: 'Sair', icone: 'sair', acao: sairConta } : null,
   ].filter((x, i, arr) => x !== '-' || (i > 0 && arr[i - 1])), { alinhar: 'esquerda' });
 }
-function abrirSide() { $('#side').classList.add('open'); $('#sideVeu').hidden = false; }
-function fecharSide() { $('#side').classList.remove('open'); $('#sideVeu').hidden = true; }
+const sideAberto = () => $('#side').classList.contains('open');
+function abrirSide() { $('#side').classList.add('open'); $('#sideVeu').hidden = false; avisarCamadas(); }
+function fecharSide() { if (sideAberto()) avisarCamadas(); $('#side').classList.remove('open'); $('#sideVeu').hidden = true; }
+
+// ───────── botão voltar (navegador, gesto do Android e do iPhone) ─────────
+// Cada camada aberta (menu, busca, confirmação, formulário, menu lateral, ficha) ocupa UMA entrada do histórico, com o mesmo endereço.
+// Voltar sai dessa entrada e fecha só a camada de cima. Fechar pela tela devolve a entrada, então abrir e fechar não acumula histórico.
+// Cada entrada leva {i: posição, d: camadas}. NAV.base = posição da tela; o lugar certo é sempre base + nº de camadas abertas (acertarHistorico).
+const NAV = { i: 0, base: 0, esperando: 0, refazer: 0, destino: null, t: 0 };
+const nCamadas = () => (menuEstaAberto() ? 1 : 0) + pilha.length + (sideAberto() ? 1 : 0) + (S.painel && S.pronto ? 1 : 0);
+function fecharTopo() {   // fecha (ou pergunta) só o que está por cima
+  if (menuEstaAberto()) fecharMenu();
+  else if (pilha.length) { const m = pilha[pilha.length - 1]; (m.pedirFechar || m.fechar)(); }
+  else if (sideAberto()) fecharSide();
+  else if (S.painel) fecharPainel();
+}
+const carimbar = (i, d, nova) => { history[nova ? 'pushState' : 'replaceState']({ cks: { i, d } }, ''); NAV.i = i; };
+function andar(k) {
+  NAV.esperando = setTimeout(() => { lerHistorico(); NAV.esperando = 0; agendarHistorico(); }, 1500);   // se o navegador não responder, confere onde está
+  history.go(k);
+}
+function agendarHistorico() { if (!NAV.t) NAV.t = setTimeout(() => { NAV.t = 0; acertarHistorico(); }, 0); }   // no fim da ação: fechar o menu e abrir o formulário conta como uma troca
+function acertarHistorico() {
+  if (NAV.esperando) return;
+  if (NAV.destino != null) {   // ir para outra tela: primeiro devolve as entradas das camadas
+    if (NAV.i !== NAV.base) return andar(NAV.base - NAV.i);
+    const h = NAV.destino; NAV.destino = null;
+    if (location.hash !== h) { location.hash = h; return; }
+  }
+  const alvo = NAV.base + nCamadas(), ate = NAV.refazer; NAV.refazer = 0;
+  if (NAV.i > alvo) andar(alvo - NAV.i);
+  else if (NAV.i < alvo && ate > NAV.i) andar(Math.min(alvo, ate) - NAV.i);   // a pessoa voltou, mas a camada continua (ex.: a pergunta do formulário): retoma a entrada dela
+  else while (NAV.i < alvo) carimbar(NAV.i + 1, NAV.i + 1 - NAV.base, true);
+}
+function lerHistorico() {
+  const s = history.state?.cks;
+  if (!s) { carimbar(NAV.i + 1, 0); NAV.base = NAV.i; NAV.refazer = 0; clearTimeout(NAV.esperando); NAV.esperando = 0; agendarHistorico(); return; }   // endereço novo (#tela)
+  if (s.i === NAV.i) return;
+  const antes = NAV.i; NAV.i = s.i;
+  if (NAV.esperando) { clearTimeout(NAV.esperando); NAV.esperando = 0; }
+  else if (s.i < antes && nCamadas()) { NAV.refazer = antes; fecharTopo(); }   // voltar com algo aberto
+  else NAV.base = s.i - s.d;
+  agendarHistorico();
+}
+function irRota(h) { fecharMenu(); fecharSide(); fecharPainel(); if (NAV.i === NAV.base && !NAV.esperando) location.hash = h; else { NAV.destino = h; agendarHistorico(); } }
+function montarHistorico() {
+  const s = history.state?.cks;
+  if (s) { NAV.i = s.i; NAV.base = s.i - s.d; } else carimbar(0, 0);   // F5 mantém a posição
+  history.scrollRestoration = 'manual'; addEventListener('pagehide', () => { history.scrollRestoration = 'auto'; });   // fechar uma ficha não mexe na rolagem da tela
+  addEventListener('popstate', lerHistorico);
+  document.addEventListener('camadas', agendarHistorico);
+  document.addEventListener('click', ev => {   // links do menu com algo aberto
+    const a = ev.target.closest?.('a[href^="#"]');
+    if (!a || ev.defaultPrevented || ev.button || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey || (NAV.i === NAV.base && !nCamadas())) return;
+    ev.preventDefault(); irRota(a.getAttribute('href'));
+  });
+  agendarHistorico();
+}
 function montarCasca() {
   preencherIcones();
   $('#renBtn').append(ico('lapis')); $('#userBtn').append(ico('dotsv')); $('#menuBtn').append(ico('menu')); $('#buscaBtnM').append(ico('busca')); $('#sideClose').append(ico('x'));
   $('.ico-busca').append(ico('busca'));
-  addEventListener('hashchange', () => { const ant = S.rota; lerRota(); fecharSide(); if (ant !== S.rota) { S.pendTipo = ''; S.pendTodas = false; fecharPainel(); fecharMenu(); scrollTo(0, 0); } render(); });
+  montarHistorico();
+  addEventListener('hashchange', () => { lerHistorico(); if (NAV.refazer) return; const ant = S.rota; lerRota(); fecharSide(); if (ant !== S.rota) { S.pendTipo = ''; S.pendTodas = false; fecharPainel(); fecharMenu(); scrollTo(0, 0); } render(); });
   $('#execSel').addEventListener('change', ev => { S.exec = ev.target.value || null; render(); });
   $('#novoBtn').addEventListener('click', menuNovo);
   $('#renBtn').addEventListener('click', () => formApelido(null, { uid: exec() }));
@@ -3275,10 +3332,7 @@ function montarCasca() {
   addEventListener('keydown', e => {
     if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) { e.preventDefault(); abrirBusca(); return; }
     if (e.key !== 'Escape') return;
-    if (menuEstaAberto()) { fecharMenu(); return; }
-    if (pilha.length) { const m = pilha[pilha.length - 1]; (m.pedirFechar || m.fechar)(); return; }
-    if (S.painel) { fecharPainel(); return; }
-    fecharSide();
+    fecharTopo();
   });
 }
 
