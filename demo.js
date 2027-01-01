@@ -60,7 +60,7 @@ const EMPRESAS = [
 const CONTATOS = ['Ana Paula (financeiro)', 'Carlos Eduardo (diretor)', 'Juliana (controladoria)', 'Roberto (sócio)', 'Patrícia (contadora)', 'Diego (fiscal)'];
 const RESULTADOS = ['Cliente com bom volume de PIS/COFINS a recuperar; pediu proposta.', 'Reunião com o financeiro; vão enviar SPED dos últimos 5 anos.',
   'Contador interno resistente; marcar nova conversa com o sócio.', 'Interesse em revisão de INSS sobre verbas; aguardando folha.',
-  'Diagnóstico feito; potencial de ICMS-ST relevante.', 'Apresentação da AVM; decisor pediu referência de clientes.'];
+  'Diagnóstico feito; potencial de ICMS-ST relevante.', 'Apresentação feita; decisor pediu referência de clientes.'];
 const PROXIMOS = ['Enviar proposta', 'Cobrar documentos (SPED)', 'Ligar para o sócio', 'Cobrar o cálculo da equipe técnica', 'Reunião com o contador', 'Enviar minuta do contrato'];
 const OBJETIVOS = ['Diagnóstico inicial', 'Apresentação da solução', 'Negociação de honorários', 'Coleta de documentos', 'Visita de relacionamento', 'Assinatura do contrato'];
 
@@ -71,8 +71,8 @@ export function gerarDemo({ meId = 'demo-me', isOwner = true, meNome = '', hoje 
   const nomes = {};
   let execs;
   if (isOwner) {
-    execs = [{ uid: 'demo-gabriel', nome: 'Gabriel Dias', email: 'gabriel@avm.com.br' }, { uid: 'demo-elisson', nome: 'Elisson Luiz', email: 'elisson@avm.com.br' },
-      { uid: 'demo-kaio', nome: 'Kaio Araújo', email: 'kaio@avm.com.br' },
+    execs = [{ uid: 'demo-gabriel', nome: 'Gabriel Dias', email: 'gabriel@exemplo.com.br' }, { uid: 'demo-elisson', nome: 'Elisson Luiz', email: 'elisson@exemplo.com.br' },
+      { uid: 'demo-kaio', nome: 'Kaio Araújo', email: 'kaio@exemplo.com.br' },
       // carteira gerenciada (sem login): o gestor lança os dados pelo Ivo
       { uid: 'g-ivo', nome: 'Ivo Reis', email: '', gerenciada: true, tipo: 'parceiro-executivo' }];
     nomes[meId] = { nome: meNome || 'Sérgio', email: '' };

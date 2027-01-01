@@ -1,4 +1,4 @@
-// data.js — CRM AVM (Fase 2: Supabase) — camada de dados (BACK-END)
+// data.js — CKS⁴ CRM (Fase 2: Supabase) — camada de dados (BACK-END)
 // ES module, JS puro, sem DOM. Mesma API pública da Fase 1 (mesmos nomes, formatos do STORE e codes de ErroCRM),
 // agora sobre Supabase (Postgres + Auth e-mail/senha + RLS + Realtime). A tela (ui.js, ui-kit.js, relatorios.js)
 // continua lendo STORE e chamando as mesmas funções.
@@ -76,7 +76,7 @@ export const SEMENTE_PRODUTOS = Object.freeze([
 // mensagem quando nenhum produto vale para o regime da empresa
 export function msgSemProduto(emp) {
   const r = String(emp?.regimeTributario || '');
-  if (r === 'MEI') return 'A AVM não atende MEI: não há produtos para este regime.';
+  if (r === 'MEI') return 'MEI não é atendido: não há produtos para este regime.';
   if (r && r !== 'Desconhecido') return `Nenhum produto ativo vale para o regime ${rotuloRegime(r)}. O gestor pode marcar o regime na tela Produtos.`;
   return 'Nenhum produto ativo cadastrado. O gestor cadastra na tela Produtos.';
 }
@@ -688,7 +688,7 @@ let CONFIG = { SUPABASE_URL: '', SUPABASE_ANON_KEY: '', SITE_URL: '', CONSULTAR_
 // Links dos e-mails (fluxo PKCE): voltam como ?code=... (ou ?error_description=...). Capturados ANTES da tela
 // rotear e tirados da barra de endereço. Tokens soltos no #hash (fluxo implicit) NÃO são aceitos (evita
 // "login CSRF": alguém mandar um link que loga a vítima na conta dele).
-const CHAVE_RECUP = 'avm-crm-recuperacao';
+const CHAVE_RECUP = 'cks4-crm-recuperacao';
 const _retornoUrl = (() => {
   try {
     const loc = globalThis.location;

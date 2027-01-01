@@ -1,4 +1,4 @@
-// ui.js – AVM CRM v2 + Fase 2 (Supabase: login próprio, usuários, listas, CNPJ automático) (front-end). Lógica de tela: rotas, telas, fichas, formulários, eventos, exportação.
+// ui.js – CKS⁴ CRM v2 + Fase 2 (Supabase: login próprio, usuários, listas, CNPJ automático) (front-end). Lógica de tela: rotas, telas, fichas, formulários, eventos, exportação.
 // DECISÕES: /home/claude/crm/app/NOTAS_V2.md (v2) e NOTAS_FRONT.md (v1, continuam valendo).
 // Regras: só lê os dados (D.STORE ou, no modo demonstração, o store em memória de demo.js); escreve via D.*;
 // texto do banco sempre por textContent (helper el()). Sem alert/confirm/prompt, sem script inline, sem fetch.
@@ -1463,7 +1463,7 @@ function modalCSV(nome, texto, msg) {
     rodape: [btn('Fechar', () => m.fechar()), btn('Copiar CSV', async () => { try { await navigator.clipboard.writeText(texto); st.textContent = 'Copiado.'; } catch { ta.select(); st.textContent = 'Selecione e copie (Ctrl+C).'; } }, 'pri')] });
 }
 const sufixoMes = () => `${S.rel.ano}-${String(S.rel.mes).padStart(2, '0')}`;
-const nomeCSV = (bloco, sufixo = sufixoMes()) => `crm-avm-${bloco}-${sufixo}.csv`;
+const nomeCSV = (bloco, sufixo = sufixoMes()) => `cks4-${bloco}-${sufixo}.csv`;
 function botoesCSV(bloco, gerar, sufixo = sufixoMes()) {
   const nome = nomeCSV(bloco, sufixo);
   return el('span', { class: 'acts' },
@@ -2678,7 +2678,7 @@ function formProduto(id = null) {
   const v = t || { ambito: 'Federal', regimes: [], ativo: true, ordem: 100 };
   const regs = el('div', { class: 'fld full', 'data-row': 'regimes' }, el('label', null, 'Vale para os regimes *'),
     el('div', { class: 'chips regs' }, REG_PROD().map(r => el('label', { class: 'fchip' }, el('input', { type: 'checkbox', 'data-reg': r, checked: (v.regimes || []).includes(r) }), rotReg(r)))),
-    el('div', { class: 'dica' }, 'Marque um ou mais. MEI não é atendido pela AVM. "Sem fins lucrativos" = imunes/isentas da Receita.'),
+    el('div', { class: 'dica' }, 'Marque um ou mais. MEI não é atendido. "Sem fins lucrativos" = imunes/isentas da Receita.'),
     el('div', { class: 'err', 'data-err': 'regimes', id: 'eregimes' }));
   const corpo = el('div', { class: 'grid' },
     campo({ k: 'nome', l: 'Nome do produto', req: true, max: 60, full: true }, v.nome),
@@ -3213,7 +3213,7 @@ async function exportarLista() {
     ['municipio', 'Município'], ['uf', 'UF'], ['telefone', 'Telefone'], ['email', 'E-mail'], ['regimeTributario', 'Regime'], ['anoRegime', 'Ano regime'], ['status', 'Situação na lista'], ['exec', 'Executivo']];
   const q = v => { let s = String(v ?? ''); if (/^[=+\-@]/.test(s)) s = "'" + s; return /[;"\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
   const txt = '\ufeff' + [cols.map(c => c[1]).join(';'), ...linhas.map(l => cols.map(([k]) => q(k === 'cnpj' ? D.fmtCnpj(l.cnpj) : k === 'exec' ? (l.carteira ? nomeExec(l.carteira) : '') : l[k])).join(';'))].join('\r\n');
-  exportarCSV(`crm-avm-lista-${f.lista === D.TODAS_LISTAS ? 'todas' : f.lista}${f.uf ? '-' + f.uf.toLowerCase() : ''}${f.municipio ? '-' + f.municipio.toLowerCase().replace(/\s+/g, '-') : ''}.csv`, txt);
+  exportarCSV(`cks4-lista-${f.lista === D.TODAS_LISTAS ? 'todas' : f.lista}${f.uf ? '-' + f.uf.toLowerCase() : ''}${f.municipio ? '-' + f.municipio.toLowerCase().replace(/\s+/g, '-') : ''}.csv`, txt);
 }
 // ───────────────────────── importar lista (CSV) — só gestor ─────────────────────────
 // Lê os CSVs no navegador e envia em lotes. Se cair, é só escolher os mesmos arquivos: continua de onde parou (e reenviar não duplica).

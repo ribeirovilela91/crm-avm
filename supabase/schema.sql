@@ -1,5 +1,5 @@
 -- =====================================================================================================
--- CRM AVM – Fase 2 – Supabase (Postgres + Auth + RLS)
+-- CKS⁴ CRM – Fase 2 – Supabase (Postgres + Auth + RLS)
 -- Cole este arquivo INTEIRO no SQL Editor do Supabase e clique em "Run". Pode rodar de novo (idempotente
 -- para funções, políticas, gatilhos e índices; tabelas existentes não são recriadas).
 -- =====================================================================================================

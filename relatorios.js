@@ -1,4 +1,4 @@
-// relatorios.js – CRM AVM (Fase 1) – DESENVOLVEDOR
+// relatorios.js – CKS⁴ CRM (Fase 1) – DESENVOLVEDOR
 // Funções PURAS: relatório mensal, KPIs, painel Hoje, CSV, colunas de exportação.
 // Não acessa banco, não acessa DOM, não chama init. Recebe o STORE por parâmetro.
 //
