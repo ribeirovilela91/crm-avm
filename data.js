@@ -965,6 +965,7 @@ const TEXTO_MOTIVO = {
   ganho_so_gestor: 'Só o gestor pode reabrir ou excluir um contrato fechado (Ganho).',
   transferir_so_gestor: 'Só o gestor pode transferir empresas.',
   listas_so_gestor: 'Só o gestor distribui, reativa ou importa listas.',
+  cliente_em_atendimento: 'Este cliente já está sendo trabalhado por outro executivo. Fale com o gestor para alinhar.',
   conflito_so_gestor: 'Este CNPJ já está em outra carteira. Só o gestor decide conflito de CNPJ: avise o gestor.',
   comissao_so_gestor: 'Só o gestor altera % de comissão ou de honorário.',
   motivo_obrigatorio: 'Informe o motivo.',
@@ -1799,15 +1800,18 @@ export function podeExcluirOportunidade(op) {
 const erroGanho = (acao) => new ErroCRM('sem_permissao', `Só o gestor pode ${acao} um contrato fechado (Ganho).`, { motivo: 'ganho_so_gestor' });
 
 // ============================================================ CNPJ
+// cliente em atendimento: o CNPJ, a matriz/filial ou o grupo já tem conta rodando com outro executivo (quem decide é o banco)
+const bloqueioDe = (d) => (d?.bloqueado ? { bloqueado: true, tipo: d.tipo || 'cnpj', atende: d.atende || 'outro executivo', texto: d.texto || TEXTO_MOTIVO.cliente_em_atendimento } : { bloqueado: false });
 export async function checarConflitoCnpj(cnpj, idIgnorar = null, { carteira = null } = {}) {
   const c = normalizarCnpj(cnpj);
-  const vazio = { conflito: false, mesmaCarteira: false, uid: null, empresaId: null };
+  const vazio = { conflito: false, mesmaCarteira: false, uid: null, empresaId: null, bloqueado: false };
   if (!validarCnpj(c)) return vazio;
   const destino = carteira || (_me && _me.id) || null;
   const outra = STORE.empresas.find((e) => e.cnpj === c && e._id !== idIgnorar && e._carteira !== destino);
   if (_sb && _me) {
     const d = await rpc('checar_conflito_cnpj', { p_cnpj: c, p_ignorar: idIgnorar, p_carteira: destino }, { escrita: false });
-    if (d && d.conflito) return { conflito: true, mesmaCarteira: d.mesmaCarteira === true, uid: d.uid || null, empresaId: d.empresaId || null, executivo: d.executivo || (d.uid ? nomeExecutivo(d.uid) : '') };
+    if (d && d.conflito) return { conflito: true, mesmaCarteira: d.mesmaCarteira === true, uid: d.uid || null, empresaId: d.empresaId || null, executivo: d.executivo || (d.uid ? nomeExecutivo(d.uid) : ''), ...bloqueioDe(d) };
+    if (d && d.bloqueado) return { ...vazio, ...bloqueioDe(d) };
   }
   if (outra) return { conflito: true, mesmaCarteira: false, uid: outra._carteira, empresaId: outra._id };
   return vazio;
@@ -1968,6 +1972,8 @@ export async function salvarEmpresa(dados, id = null, { carteira = null, ignorar
     if (dup) throw new ErroCRM('cnpj_duplicado', 'Este CNPJ já está cadastrado nesta carteira.', { empresaId: dup._id });
     const cf = await checarConflitoCnpj(novo.cnpj, id, { carteira: uid });
     if (cf.conflito && cf.mesmaCarteira) throw new ErroCRM('cnpj_duplicado', 'Este CNPJ já está cadastrado nesta carteira.', { empresaId: cf.empresaId });
+    if (cf.bloqueado && !_me.isOwner) throw new ErroCRM('sem_permissao', cf.texto, { motivo: 'cliente_em_atendimento', atende: cf.atende });
+    if (cf.bloqueado && !ignorarConflito) throw new ErroCRM('conflito_cnpj', `Este cliente já está sendo trabalhado por ${cf.atende}.`, { uid: cf.uid, empresaId: cf.empresaId, executivo: cf.executivo || cf.atende, bloqueado: true, tipo: cf.tipo, atende: cf.atende, conflito: cf.conflito });
     if (cf.conflito && ehAssistente()) {
       throw new ErroCRM('conflito_cnpj', 'Este CNPJ já está na carteira de ' + (cf.executivo || 'outro executivo') + '. Só o gestor decide conflito de CNPJ: avise o gestor.',
         { uid: cf.uid, empresaId: cf.empresaId, executivo: cf.executivo || '', soGestor: true, motivo: 'conflito_so_gestor' });
@@ -2957,7 +2963,8 @@ export function termoBuscavel(termo) {
   const t = String(termo || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   return /[a-z]/i.test(t) ? t.split(/[^a-z0-9]+/i).some((p) => p.length >= RE_BUSCA_CURTA) : normalizarCnpj(t).length >= 4;
 }
-const conflitoDe = (d) => (d && d.conflito ? { conflito: true, mesmaCarteira: d.mesmaCarteira === true, uid: d.uid || null, empresaId: d.empresaId || null,
+const conflitoDe = (d) => ({ ...conflitoBase(d), ...bloqueioDe(d) });
+const conflitoBase = (d) => (d && d.conflito ? { conflito: true, mesmaCarteira: d.mesmaCarteira === true, uid: d.uid || null, empresaId: d.empresaId || null,
   executivo: d.executivo || (d.uid ? nomeExecutivo(d.uid) : '') } : { conflito: false, mesmaCarteira: false, uid: null, empresaId: null, executivo: '' });
 // -> { itens:[{cnpj, razaoSocial, nomeFantasia, municipio, uf, regimeTributario, matrizFilial, listaId, descartada, conflito}], mais, curto }
 export async function buscarProspect(termo, { limite = 20 } = {}) {

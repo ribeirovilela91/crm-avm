@@ -213,8 +213,8 @@ function linhasGrupo(g, atual = null, { achadas = null, soCadastradas = false } 
     return el('div', { class: 'gl' + (e && e._id === atual ? ' atual' : '') + (e && achadas?.has(e._id) ? ' achada' : ''), 'data-cnpj': x.cnpj },
       e ? el('button', { type: 'button', class: 'gl-t', onclick: () => abrirPainel('empresa', e._id) }, corpo) : el('div', { class: 'gl-t' }, corpo),
       el('span', { class: 'chips' }, tag(mz ? 'Matriz' : 'Filial', mz ? 'pri' : ''),
-        e ? tag(e._id === atual ? 'Esta ficha' : gestor() ? 'Com ' + nomeExec(e._carteira) : 'Cadastrada', 'ok') : c.conflito ? tag('Com ' + (c.executivo || 'outro executivo'), 'warn') : tag('Só na lista de prospecção', 'info'),
-        !e && !c.conflito ? btn('Cadastrar', () => formEmpresa(null, { carteira: exec(), busca: x.cnpj }), 'sm w') : null));
+        e ? tag(e._id === atual ? 'Esta ficha' : gestor() ? 'Com ' + nomeExec(e._carteira) : 'Cadastrada', 'ok') : c.conflito ? tag('Com ' + (c.executivo || 'outro executivo'), 'warn') : c.bloqueado ? tag('Grupo com ' + c.atende, 'warn') : tag('Só na lista de prospecção', 'info'),
+        !e && !c.conflito && !c.bloqueado ? btn('Cadastrar', () => formEmpresa(null, { carteira: exec(), busca: x.cnpj }), 'sm w') : null));
   };
   const todas = [...locais.map(e => ({ x: e, e })), ...fora.map(x => ({ x, e: null }))].sort((a, b) => raizes.indexOf(D.raizCnpj(a.x.cnpj)) - raizes.indexOf(D.raizCnpj(b.x.cnpj)) || porMatriz(a.x, b.x));
   const col = g.grupo && !gestor() ? S.grp.dados.get(g.id) : null;
@@ -375,6 +375,7 @@ function buscaProspect({ onEscolher, onAbrir, onSemLista, podeIniciar = () => tr
     if (!x) return;
     clearTimeout(t); const meu = ++seq;
     if (x.conflito?.empresaId && empresa(x.conflito.empresaId)) { onAbrir(x.conflito.empresaId, x); return; }
+    if (x.conflito?.bloqueado) { st.textContent = ''; aviso('Cliente em atendimento', x.conflito.texto); return; }
     st.textContent = 'Carregando os dados da empresa…';
     try {
       const d = await D.obterProspect(x.cnpj, x.listaId);
@@ -392,7 +393,7 @@ function buscaProspect({ onEscolher, onAbrir, onSemLista, podeIniciar = () => tr
       x.nomeFantasia && x.razaoSocial ? el('span', { class: 'fan' }, x.nomeFantasia) : null,
       el('small', { class: 'num' }, [D.fmtCnpj(x.cnpj), [x.municipio, x.uf].filter(Boolean).join('/'), x.regimeTributario ? D.rotuloRegime(x.regimeTributario) : '', D.ehMatriz(x.cnpj) ? 'Matriz' : 'Filial'].filter(Boolean).join(' · ')),
       !D.ehMatriz(x.cnpj) ? el('small', { class: 'mz' }, x.matriz ? 'Matriz: ' + [x.matriz.nomeFantasia || x.matriz.razaoSocial, [x.matriz.municipio, x.matriz.uf].filter(Boolean).join('/'), D.fmtCnpj(x.matriz.cnpj)].filter(Boolean).join(' · ') : 'Matriz fora da base') : null,
-      c.conflito || x.descartada ? el('span', { class: 'chips' }, c.conflito ? tag(minha ? 'Na sua carteira' : 'Com ' + (nome || 'outro executivo'), minha ? 'ok' : 'warn') : null, x.descartada ? tag('Descartada da lista', 'bad') : null) : null);
+      c.conflito || c.bloqueado || x.descartada ? el('span', { class: 'chips' }, c.bloqueado ? tag('Em atendimento com ' + c.atende, 'bad') : c.conflito ? tag(minha ? 'Na sua carteira' : 'Com ' + (nome || 'outro executivo'), minha ? 'ok' : 'warn') : null, x.descartada ? tag('Descartada da lista', 'bad') : null) : null);
   };
   async function buscar(q, enter = false) {
     const meu = ++seq, d = digitos(q), soNum = !/[a-zà-ú]/i.test(q);
@@ -723,11 +724,12 @@ function formEmpresa(id = null, ctx = null, { aoSalvar = null } = {}) {
   iC.addEventListener('input', () => { const p = iC.selectionStart, n0 = iC.value.length; iC.value = mascaraCnpj(iC.value); try { iC.setSelectionRange(p + iC.value.length - n0, p + iC.value.length - n0); } catch {} });
   iC.addEventListener('input', () => { if (origem) mostrarOrigem(); });
   let seqCnpj = 0;
-  // grupo da empresa (mesma raiz de CNPJ): só avisa, nunca impede de salvar
+  // grupo da empresa (mesma raiz de CNPJ): avisa; quem impede é a conta rodando com outro executivo (checarCnpj e o banco)
   async function pelaMatriz(mz) {
     try { const d = await D.obterProspect(mz.cnpj, mz.listaId); if (!iC.isConnected) return; if (d) { usarProspect(d); return; } } catch { /* segue só com o CNPJ */ }
     setRaw(iC.closest('form'), { cnpj: D.fmtCnpj(mz.cnpj), razaoSocial: '', nomeFantasia: '' }); checarCnpj(); preencherCnpj(false);
   }
+  let bloqueio = null;   // {cnpj, texto, el}: cliente em atendimento com outro executivo
   let grupoVisto = null;   // {chave, g}: sair e voltar ao campo não gasta outra consulta da cota
   async function checarGrupo(c, meu) {
     const cart = e ? e._carteira : (gestor() ? ($('[data-k=_carteira]', gIdent)?.value || null) : null), chave = c + '|' + cart;
@@ -737,7 +739,8 @@ function formEmpresa(id = null, ctx = null, { aoSalvar = null } = {}) {
     if (meu !== seqCnpj || D.normalizarCnpj(iC.value) !== c) return;
     const mz = g.matriz, minhaMz = mz && ST().empresas.find(x => x.cnpj === mz.cnpj);
     avG.replaceChildren(...[
-      g.executivos.length ? el('div', { class: 'aviso-lista', role: 'status', 'data-aviso': 'grupo' }, `Outra empresa deste grupo já está com ${g.executivos.join(' e ')}. É só um aviso: dá para cadastrar assim mesmo.`) : null,
+      bloqueio?.cnpj === c ? bloqueio.el : null,
+      g.executivos.length && bloqueio?.cnpj !== c ? el('div', { class: 'aviso-lista', role: 'status', 'data-aviso': 'grupo' }, `Outra empresa deste grupo já está com ${g.executivos.join(' e ')}, mas sem negócio em andamento. Dá para cadastrar.`) : null,
       g.filial && !g.semCota ? el('div', { class: 'aviso-neutro', 'data-aviso': 'matriz' }, ico('predio'), el('div', null, el('strong', null, 'Este CNPJ é de uma filial. '),
         mz ? ['Matriz: ', [mz.nomeFantasia || mz.razaoSocial, [mz.municipio, mz.uf].filter(Boolean).join('/'), D.fmtCnpj(mz.cnpj)].filter(Boolean).join(' · '), minhaMz ? '. Ela já está cadastrada.' : '.'] : 'Matriz fora da base: cadastre a filial normalmente.',
         mz && !minhaMz ? el('div', { class: 'chips', style: { marginTop: '8px' } }, btn('Cadastrar pela matriz', () => pelaMatriz(mz), 'sm'), el('span', { class: 'dica' }, 'ou siga com a filial')) : null)) : null].filter(Boolean));
@@ -750,14 +753,19 @@ function formEmpresa(id = null, ctx = null, { aoSalvar = null } = {}) {
     if (!c) return;
     if (!D.validarCnpj(c)) { erC.textContent = 'CNPJ inválido: confira os 14 dígitos.'; iC.setAttribute('aria-invalid', 'true'); return; }
     if (S.demo) return;
-    if (!e || c !== e.cnpj) checarGrupo(c, meu);
+    bloqueio = null;
+    const comGrupo = () => { if (!e || c !== e.cnpj) checarGrupo(c, meu); };
     try {
       // carteira de destino: a da empresa (edição) ou a escolhida pelo gestor (cadastro) — 3º parâmetro do data.js
       const r = await D.checarConflitoCnpj(c, id, { carteira: e ? e._carteira : (gestor() ? ($('[data-k=_carteira]', gIdent)?.value || null) : null) });
       if (meu !== seqCnpj || D.normalizarCnpj(iC.value) !== c) return;
+      if (r?.bloqueado && (!e || c !== e.cnpj)) bloqueio = { cnpj: c, texto: r.texto };
+      if (bloqueio) avG.replaceChildren(bloqueio.el = el('div', { class: 'aviso-lista', role: 'alert', 'data-aviso': 'atendimento' }, el('strong', null, 'Cliente em atendimento. '), gestor() ? `Já está sendo trabalhado por ${r.atende}. Como gestor, você decide: se cadastrar, os dois trabalharão o mesmo cliente.` : r.texto));
+      comGrupo();
+      if (bloqueio) return;
       if (r?.conflito && r.mesmaCarteira) avC.textContent = 'Já existe uma empresa com este CNPJ nesta carteira.';
       else if (r?.conflito) avC.textContent = 'Atenção: este CNPJ já está cadastrado em outra carteira' + ((r.executivo || (r.uid ? nomeExec(r.uid) : '')) ? ' (' + (r.executivo || nomeExec(r.uid)) + ')' : '') + '.' + (assistente() ? ' Só o gestor decide conflito de CNPJ: avise o gestor.' : ' O gestor será avisado se você salvar.');
-    } catch { /* checagem é só aviso */ }
+    } catch { comGrupo(); /* checagem é só aviso: o banco confere de novo ao salvar */ }
   }
   iC.addEventListener('blur', () => { checarCnpj(); preencherCnpj(false); });
   let seqCons = 0;
@@ -822,9 +830,15 @@ function formEmpresa(id = null, ctx = null, { aoSalvar = null } = {}) {
     const opt = { carteira: (!e && gestor()) ? (raw._carteira || null) : null, ignorarConflito: false };
     try { return await D.salvarEmpresa(dados, id, opt); }
     catch (err) {
+      if (err?.extra?.motivo === 'cliente_em_atendimento') { setErros(form, { cnpj: err.message }, err.message); aviso('Cliente em atendimento', err.message); return false; }
       if (err?.code !== 'conflito_cnpj') throw err;
       if (err?.extra?.soGestor || assistente()) { setErros(form, { cnpj: err.message }, err.message); return false; }
       const quem = err?.extra?.executivo ? `por ${err.extra.executivo}` : 'por outro executivo';
+      if (err?.extra?.bloqueado) {   // só o gestor chega aqui
+        const x = err.extra, ond = x.tipo === 'filial' ? ', em outra empresa do mesmo grupo (matriz ou filial)' : x.tipo === 'grupo' ? ', em outra empresa do mesmo grupo econômico' : '';
+        if (!await confirmar('Cliente em atendimento', `Este cliente já está sendo trabalhado por ${x.atende}${ond}. ${nomeExec(opt.carteira || e?._carteira) || 'A outra carteira'} também poderá trabalhar, e ${x.atende} continua atendendo.`, { ok: 'Liberar e cadastrar', ler: true })) return false;
+        return await D.salvarEmpresa(dados, id, { ...opt, ignorarConflito: true });
+      }
       const ok = await confirmar('Empresa já está sendo trabalhada', `Esta empresa já está sendo trabalhada ${quem}. Se salvar mesmo assim, ela fica marcada como conflito para o gestor decidir de quem é.`, { ok: 'Salvar mesmo assim', ler: true });
       if (!ok) return false;
       return await D.salvarEmpresa(dados, id, { ...opt, ignorarConflito: true });
@@ -3159,7 +3173,7 @@ function formDistribuir() {
     const pul = r.puladas.length;
     S.lis.sel = new Set(); await atualizarIndicadoresLista(); buscarListaUi();
     setTimeout(() => aviso('Distribuição concluída', `${plural(r.criadas.length, 'empresa distribuída', 'empresas distribuídas')} para ${nomeExec(raw.carteira)}.` +
-      (pul ? ` ${plural(pul, 'pulada', 'puladas')}: ` + [...new Set(r.puladas.map(p => ({ ja_em_carteira: 'já em carteira' + (p.executivo ? ' (' + p.executivo + ')' : ''), ja_distribuida: 'já distribuída', descartada: 'descartada', cnpj_invalido: 'CNPJ inválido' }[p.motivo] || p.motivo)))].join('; ') + '.' : '') +
+      (pul ? ` ${plural(pul, 'pulada', 'puladas')}: ` + [...new Set(r.puladas.map(p => ({ grupo_em_atendimento: 'grupo em atendimento' + (p.executivo ? ' (' + p.executivo + ')' : ''), ja_em_carteira: 'já em carteira' + (p.executivo ? ' (' + p.executivo + ')' : ''), ja_distribuida: 'já distribuída', descartada: 'descartada', cnpj_invalido: 'CNPJ inválido' }[p.motivo] || p.motivo)))].join('; ') + '.' : '') +
       (r.interrompido ? ' A distribuição foi interrompida; tente de novo.' : '')), 50);
     return true;
   } });
