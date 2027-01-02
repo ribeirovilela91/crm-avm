@@ -1379,7 +1379,7 @@ function formMeuNome() {
 }
 function formTrocarSenha() {
   novoForm();
-  const p = (k, l) => el('div', { class: 'fld full' }, el('label', { for: fid(k) }, l), el('input', { id: fid(k), 'data-k': k, type: 'password', autocomplete: 'new-password', minlength: 8 }), el('div', { class: 'err', 'data-err': k }));
+  const p = (k, l) => el('div', { class: 'fld full' }, el('label', { for: fid(k) }, l), comOlho(el('input', { id: fid(k), 'data-k': k, type: 'password', autocomplete: 'new-password', minlength: 8 })), el('div', { class: 'err', 'data-err': k }));
   modalForm({ titulo: 'Trocar senha', kind: 'senha', corpo: el('div', { class: 'grid' }, p('senha', 'Nova senha (mínimo 8 caracteres)'), p('senha2', 'Repita a nova senha')),
     permitir: () => !!me(), onSalvar: async form => { const r = lerRaw(form); if (r.senha !== r.senha2) { setErros(form, { senha2: 'As senhas não conferem.' }, 'Confira os campos destacados.'); return false; } await D.redefinirSenha(r.senha); return true; } });
 }
@@ -3000,10 +3000,20 @@ const n0 = v => Number(v || 0).toLocaleString('pt-BR');
 // Estados novos do data.js: sem_login · redefinir_senha · sem_acesso (motivo: aguardando_aprovacao | inativo | config_ausente | sem_perfil)
 const EST_AUTH = ['sem_login', 'redefinir_senha'];
 S.auth = { modo: 'entrar', info: '', email: '' };
+// campo de senha com o "olhinho": mostra/esconde o que está sendo digitado; ao enviar volta a esconder
+function comOlho(inp) {
+  const b = el('button', { type: 'button', class: 'olho', 'aria-pressed': 'false' });
+  const por = ver => { inp.type = ver ? 'text' : 'password'; b.setAttribute('aria-pressed', String(ver)); b.setAttribute('aria-label', 'Mostrar senha'); b.title = ver ? 'Esconder senha' : 'Mostrar senha'; b.replaceChildren(ico(ver ? 'olhoFechado' : 'olho')); };
+  por(false);
+  b.addEventListener('mousedown', ev => ev.preventDefault());   // não tira o cursor do campo
+  b.addEventListener('click', () => { const p = inp.selectionStart; por(inp.type === 'password'); try { inp.setSelectionRange(p, p); } catch { /* ok */ } });
+  inp.setAttribute('autocapitalize', 'none'); inp.setAttribute('spellcheck', 'false');
+  queueMicrotask(() => inp.form?.addEventListener('submit', () => por(false), true));
+  return el('div', { class: 'senha' }, inp, b);
+}
 function campoAuth(k, l, tipo, ac, extra = {}) {
-  const id = 'auth-' + k;
-  return el('div', { class: 'fld' }, el('label', { for: id }, l),
-    el('input', { id, 'data-k': k, name: k, type: tipo, autocomplete: ac, required: true, 'aria-describedby': 'e' + id, ...extra }),
+  const id = 'auth-' + k, inp = el('input', { id, 'data-k': k, name: k, type: tipo, autocomplete: ac, required: true, 'aria-describedby': 'e' + id, ...extra });
+  return el('div', { class: 'fld' }, el('label', { for: id }, l), tipo === 'password' ? comOlho(inp) : inp,
     el('div', { class: 'err', id: 'e' + id, 'data-err': k }));
 }
 // Telas de acesso: painel verde só com o símbolo (sem texto) + formulário com o wordmark "CKS⁴ | CRM" (logo aprovada).

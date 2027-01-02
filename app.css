@@ -804,3 +804,10 @@ body.off .sem-net{display:flex;align-items:center;gap:8px;flex:1 1 100%;padding:
 }
 @media (max-height:860px) and (min-width:761px){.side .logo{margin-bottom:48px}.nav{gap:0}.nav a{min-height:34px;padding:5px 10px}.side-foot{gap:6px;padding-top:8px}}   /* notebook: menu inteiro cabe na tela */
 @media (max-height:700px) and (min-width:761px){.side{padding-top:10px;gap:4px}.nav a{min-height:28px;padding:2px 10px}.nav{scrollbar-width:thin}.side-foot{gap:2px;padding-top:4px}}
+/* olhinho da senha */
+.senha{position:relative}
+.fld .senha input{width:100%;padding-right:48px}
+.senha input::-ms-reveal{display:none}
+.olho{position:absolute;right:0;top:0;bottom:0;width:46px;display:grid;place-items:center;border:0;background:none;color:var(--mut);cursor:pointer;border-radius:var(--r-sm)}
+.olho:hover{color:var(--pri)}
+.olho:focus-visible{outline:2px solid var(--pri);outline-offset:-3px}
