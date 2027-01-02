@@ -372,7 +372,7 @@ export function relatorioMensal(store, filtro = {}) {
   const f = filtro || {};
   const executivo = f.executivo || null;
   const parceiroId = f.parceiroId || null;
-  const periodo = periodoDe(f.ano, f.mes);
+  const periodo = f.periodo && f.periodo.inicio && f.periodo.fim ? f.periodo : periodoDe(f.ano, f.mes);
   const hoje = f.hoje && RE_DIA.test(f.hoje) ? f.hoje : hojeLocal();
   const ix = indices(store);
   const P = filtroPredicados(ix, executivo, parceiroId);
@@ -577,6 +577,63 @@ export function resumoParceiros(store, { executivo = null } = {}) {
   }
   for (const x of [tot, ...por.values()]) for (const k of ['hon', 'men', 'com', 'comMen']) x[k] = round2(x[k]);
   return { porPessoa: por, total: tot };
+}
+
+// ---------------------------------------------------------------- BI: mês, trimestre e ano
+const ultimoDiaMes = (a, m) => new Date(Date.UTC(a, m, 0)).getUTCDate();
+// soma n meses a uma data, sem passar do último dia do mês de destino (31/03 - 1 mês = 28/02)
+function somarMesesData(d, n) {
+  const a = Number(d.slice(0, 4)), m = Number(d.slice(5, 7)) - 1 + n, dd = Number(d.slice(8, 10));
+  const a2 = a + Math.floor(m / 12), m2 = ((m % 12) + 12) % 12 + 1;
+  return `${a2}-${pad2(m2)}-${pad2(Math.min(dd, ultimoDiaMes(a2, m2)))}`;
+}
+const TAM_BI = { mes: 1, tri: 3, ano: 12 };
+const ABREV = (m) => MESES[m - 1].slice(0, 3);
+export function periodoBI(tipo, ano, mes) {
+  const tp = TAM_BI[tipo] ? tipo : 'mes', b = periodoDe(ano, mes);
+  if (tp === 'mes') return { ...b, tipo: tp, curto: `${ABREV(b.mes)}/${b.ano}` };
+  const m0 = tp === 'ano' ? 1 : Math.floor((b.mes - 1) / 3) * 3 + 1, m1 = m0 + TAM_BI[tp] - 1, tri = (m0 + 2) / 3;
+  return { tipo: tp, ano: b.ano, mes: m0, inicio: `${b.ano}-${pad2(m0)}-01`, fim: `${b.ano}-${pad2(m1)}-${pad2(ultimoDiaMes(b.ano, m1))}`,
+    rotulo: tp === 'ano' ? String(b.ano) : `${tri}º trimestre de ${b.ano}`, curto: tp === 'ano' ? String(b.ano) : `${tri}º tri/${b.ano}` };
+}
+// período de n meses atrás. Com o período atual em andamento, para no mesmo dia (1 a 12/mar × 1 a 12/fev): nunca compara parte com inteiro.
+function comparavel(per, n, hoje) {
+  const d = somarMesesData(per.inicio, -n), ref = periodoBI(per.tipo, Number(d.slice(0, 4)), Number(d.slice(5, 7)));
+  const parcial = hoje >= per.inicio && hoje < per.fim;
+  return parcial ? { ...ref, fim: somarMesesData(hoje, -n), parcial } : { ...ref, parcial };
+}
+export function painelBI(store, { tipo = 'mes', ano, mes, executivo = null, parceiroId = null, hoje } = {}) {
+  const h = hoje && RE_DIA.test(hoje) ? hoje : hojeLocal(), per = periodoBI(tipo, ano, mes), base = { executivo, parceiroId, hoje: h };
+  const r = relatorioMensal(store, { ...base, periodo: per });
+  const comparar = (n) => { const p = comparavel(per, n, h); return { periodo: p, totais: relatorioMensal(store, { ...base, periodo: p }).totais }; };
+  const anterior = comparar(TAM_BI[per.tipo]), anoAnterior = per.tipo === 'tri' ? comparar(12) : null;
+  const ix = indices(store), ops = ix.oportunidades.filter(filtroPredicados(ix, executivo, parceiroId).op), abertas = ops.filter(aberta);
+  // evolução: 12 meses até o fim do período (ou até o mês atual, se o período ainda não acabou)
+  const ultimo = per.fim > h && per.inicio <= h ? h.slice(0, 7) : per.fim.slice(0, 7), evolucao = [];
+  for (let k = 11; k >= 0; k--) {
+    const d = somarMesesData(ultimo + '-01', -k), x = { ano: Number(d.slice(0, 4)), mes: Number(d.slice(5, 7)), honorario: 0, mensal: 0, fechados: 0, noPeriodo: d >= per.inicio && d <= per.fim };
+    for (const o of ops) if (o.etapa === 'ganho' && str(o.dataFechamento).slice(0, 7) === d.slice(0, 7)) { x.fechados++; x.honorario += num(o.honorarioEstimado); x.mensal += num(o.valorMensal); }
+    x.honorario = round2(x.honorario); x.mensal = round2(x.mensal); evolucao.push(x);
+  }
+  // previsão: abertas pelo mês da previsão de fechamento, valor ponderado pela chance (posição de hoje)
+  const grupo = (id, xs, extra = {}) => ({ id, quantidade: xs.length, honorario: somar(xs, (o) => o.honorarioEstimado), ponderado: somar(xs, ponderado), ...extra });
+  const pf = (o) => (RE_DIA.test(str(o.previsaoFechamento)) ? str(o.previsaoFechamento) : ''), meses3 = [0, 1, 2].map((k) => somarMesesData(h.slice(0, 7) + '-01', k).slice(0, 7));
+  const previsao = { meses: meses3.map((m) => grupo(m, abertas.filter((o) => pf(o) >= h && pf(o).slice(0, 7) === m), { ano: Number(m.slice(0, 4)), mes: Number(m.slice(5, 7)) })),
+    vencida: grupo('vencida', abertas.filter((o) => pf(o) && pf(o) < h)), semData: grupo('semData', abertas.filter((o) => !pf(o))), depois: grupo('depois', abertas.filter((o) => pf(o).slice(0, 7) > meses3[2])) };
+  // o que destravar: parado ou sem próxima ação, do maior honorário para o menor (posição de hoje)
+  const ac = acompanhamento(store, h), presas = abertas.filter((o) => ac.parado(o) || ac.semProximaAcao(o));
+  const destravar = { quantidade: presas.length, honorario: somar(presas, (o) => o.honorarioEstimado),
+    itens: presas.slice().sort((a, b) => num(b.honorarioEstimado) - num(a.honorarioEstimado)).slice(0, 10).map((o) => {
+      const e = ix.empresa(o._carteira, o.empresaId), et = etapaDe(o), d = ac.diasSemContato(o);
+      return { id: str(o._id), empresa: nomeEmp(e), executivo: ix.nomeExec(o._carteira), etapa: et ? et.nome : '', honorario: num(o.honorarioEstimado), dias: d,
+        motivo: ac.parado(o) ? `${d} dias sem contato` : 'Sem próxima ação' };
+    }) };
+  const presasDe = new Map(); for (const o of presas) presasDe.set(o._carteira, (presasDe.get(o._carteira) || 0) + 1);
+  for (const l of r.porExecutivo) l.destravar = presasDe.get(l.executivo) || 0;
+  const valorMotivo = new Map();
+  for (const o of ops) if (o.etapa === 'perdido' && noPeriodo(str(o.dataPerda), per)) { const m = str(o.motivoPerda) || 'Não informado'; valorMotivo.set(m, (valorMotivo.get(m) || 0) + num(o.honorarioEstimado)); }
+  for (const m of r.motivosPerda) m.honorario = round2(valorMotivo.get(m.motivo) || 0);
+  return { ...r, emAndamento: h >= per.inicio && h < per.fim, futuro: per.inicio > h, hoje: h, anterior, anoAnterior, evolucao, previsao, destravar };
 }
 
 export function kpis(store, filtro) {
@@ -857,7 +914,7 @@ export const COLUNAS = Object.freeze({
     T('pipelineMensalPonderado', 'Mensal ponderado (R$)', 'moeda'),
   ],
   porParceiro: [
-    T('nome', 'Parceiro'), T('categoriaNome', 'Categoria'), T('indicacoes', 'Indicações no mês', 'numero'),
+    T('nome', 'Parceiro'), T('categoriaNome', 'Categoria'), T('indicacoes', 'Indicações no período', 'numero'),
     T('contasComoParceiro', 'Contas como parceiro', 'numero'), T('contasComoSubparceiro', 'Contas como subparceiro', 'numero'),
     T('contasComoIndicador', 'Contas como indicador', 'numero'), T('fechados', 'Contratos fechados', 'numero'),
     T('honorarioFechado', 'Honorário das contas em que participa (R$)', 'moeda'), T('mensalFechado', 'Mensal fechado (R$)', 'moeda'),
@@ -888,7 +945,7 @@ export function csvPorParceiro(r) {
 
 // Totais do relatório como linhas {indicador, valor} (para exibir/exportar o bloco de cards). Usa fmtBRL só p/ exibição.
 export const ROTULOS_TOTAIS = Object.freeze({
-  visitas: 'Visitas no mês', visitasRealizadas: 'Visitas realizadas', visitasCanceladas: 'Visitas canceladas',
+  visitas: 'Visitas no período', visitasRealizadas: 'Visitas realizadas', visitasCanceladas: 'Visitas canceladas',
   visitasAgendadas: 'Agendadas (pendentes)', visitasReagendadas: 'Visitas reagendadas',
   visitasBaseTaxa: 'Visitas já vencidas (base da taxa)', taxaRealizacao: 'Taxa de realização (%)',
   empresasVisitadas: 'Empresas visitadas', propostasEnviadas: 'Propostas enviadas',
@@ -900,13 +957,13 @@ export const ROTULOS_TOTAIS = Object.freeze({
   comissaoTotalFechada: 'Comissão total (R$)', comissaoTotalMensalFechada: 'Comissão total mensal (R$)',
   comissaoPapelParceiro: 'Comissão – parceiros (R$)', comissaoPapelSubparceiro: 'Comissão – subparceiros (R$)',
   comissaoPapelIndicador: 'Comissão – indicadores (R$)',
-  ticketMedio: 'Ticket médio (R$)', cicloMedioDias: 'Ciclo médio (dias)', perdidos: 'Perdidos', decididos: 'Decididos no mês (ganhos + perdidos)',
+  ticketMedio: 'Ticket médio (R$)', cicloMedioDias: 'Ciclo médio (dias)', perdidos: 'Perdidos', decididos: 'Decididos no período (ganhos + perdidos)',
   fechadosComParceiro: 'Contratos fechados com parceiro (cada um contado 1 vez)', honorarioComParceiro: 'Honorário gerado com parceiros (R$)',
   mensalComParceiro: 'Mensal fechado com parceiros (R$)', fechadosSemParceiro: 'Contratos fechados sem parceiro', abertasComParceiro: 'Oportunidades abertas com parceiro',
-  winRate: 'Conversão do mês: ganhos ÷ (ganhos + perdidos) (%)', pipelineAbertas: 'Oportunidades abertas', pipelineCredito: 'Pipeline – crédito (R$)',
+  winRate: 'Conversão do período: ganhos ÷ (ganhos + perdidos) (%)', pipelineAbertas: 'Oportunidades abertas', pipelineCredito: 'Pipeline – crédito (R$)',
   pipelineHonorario: 'Pipeline – honorário (R$)', pipelinePonderado: 'Pipeline ponderado (R$)',
   pipelineMensal: 'Pipeline – mensal (R$)', pipelineMensalPonderado: 'Pipeline mensal ponderado (R$)',
-  previstosNoMes: 'Previstos para o mês', previstosNoMesPonderado: 'Previstos no mês – ponderado (R$)',
+  previstosNoMes: 'Previstos para o mês', previstosNoMesPonderado: 'Previstos no período – ponderado (R$)',
 });
 const TIPO_TOTAL = (k) => (/\(R\$\)/.test(ROTULOS_TOTAIS[k]) ? 'moeda' : /\(%\)/.test(ROTULOS_TOTAIS[k]) ? 'pct' : 'numero');
 

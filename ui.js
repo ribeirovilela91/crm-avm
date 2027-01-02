@@ -25,7 +25,7 @@ const S = {
   fun: { parceiro: '', tese: '', todos: false },
   vis: { modo: 'semana', dia: hoje0, status: '', de: '', ate: '' },
   par: { q: '', ativo: 'ativos', cat: '' },
-  rel: { ano: Number(hoje0.slice(0, 4)), mes: Number(hoje0.slice(5, 7)), parceiro: '' },
+  rel: { tipo: 'mes', serie: 'honorario', ano: Number(hoje0.slice(0, 4)), mes: Number(hoje0.slice(5, 7)), parceiro: '' },
   pendTodas: false, pendTipo: '', demo: null, tema: 'light',
   hot: {}, restaurado: false,
 };
@@ -1462,7 +1462,7 @@ function modalCSV(nome, texto, msg) {
   const m = abrirModal({ titulo: 'Copiar CSV – ' + nome, corpo: el('div', null, el('p', null, msg), ta, st),
     rodape: [btn('Fechar', () => m.fechar()), btn('Copiar CSV', async () => { try { await navigator.clipboard.writeText(texto); st.textContent = 'Copiado.'; } catch { ta.select(); st.textContent = 'Selecione e copie (Ctrl+C).'; } }, 'pri')] });
 }
-const sufixoMes = () => `${S.rel.ano}-${String(S.rel.mes).padStart(2, '0')}`;
+const sufixoMes = () => S.rel.tipo === 'ano' ? String(S.rel.ano) : S.rel.tipo === 'tri' ? `${S.rel.ano}-T${Math.ceil(S.rel.mes / 3)}` : `${S.rel.ano}-${String(S.rel.mes).padStart(2, '0')}`;
 const nomeCSV = (bloco, sufixo = sufixoMes()) => `cks4-${bloco}-${sufixo}.csv`;
 function botoesCSV(bloco, gerar, sufixo = sufixoMes()) {
   const nome = nomeCSV(bloco, sufixo);
@@ -1922,29 +1922,9 @@ function itemVisitaObj(v) {
 
 // ───────────────────────── TELA: INÍCIO ─────────────────────────
 const semEmp = (t, emp) => { const x = String(t || ''); const suf = ' – ' + (emp || ''); return emp && x.endsWith(suf) ? x.slice(0, -suf.length) : x; };
-function delta(cur, ant, mesAnt) {
-  const c = Number(cur) || 0, a = Number(ant) || 0;
-  if (!a && !c) return el('span', { class: 'd' }, el('span', { class: 'delta eq' }, '—'), `igual a ${mesAnt}`);
-  if (!a) return el('span', { class: 'd' }, el('span', { class: 'delta up' }, 'novo'), `${mesAnt}: 0`);
-  const p = Math.round((c - a) / a * 100);
-  return el('span', { class: 'd' }, el('span', { class: 'delta ' + (p > 0 ? 'up' : p < 0 ? 'down' : 'eq') }, (p > 0 ? '+' : '') + p + '%'), `vs. ${mesAnt}`);
-}
 function kpiCard(rotulo, icone, valor, titulo, rodape) {
   return el('div', { class: 'kpi' }, el('span', { class: 'l' }, el('span', { class: 'ico' }, ico(icone)), rotulo),
     el('b', { class: 'v', title: titulo || '' }, valor), rodape);
-}
-function mesAnterior(ano, mes) { return mes === 1 ? { ano: ano - 1, mes: 12 } : { ano, mes: mes - 1 }; }
-function kpisMes(ano, mes) {
-  const f = { executivo: exec(), hoje: D.hojeISO() };
-  const T = R.relatorioMensal(ST(), { ano, mes, ...f, parceiroId: S.rota === 'relatorios' ? (S.rel.parceiro || null) : null }).totais;
-  const pa = mesAnterior(ano, mes);
-  const A = R.relatorioMensal(ST(), { ...pa, ...f, parceiroId: S.rota === 'relatorios' ? (S.rel.parceiro || null) : null }).totais;
-  const ma = MES3[pa.mes - 1];
-  return el('div', { class: 'kpis' },
-    kpiCard('Contratos fechados', 'trofeu', String(T.fechados ?? 0), '', delta(T.fechados, A.fechados, ma)),
-    kpiCard('Valor mensal fechado', 'repete', curto(T.mensalFechado), brl(T.mensalFechado) + ' por mês', delta(T.mensalFechado, A.mensalFechado, ma)),
-    kpiCard('Honorário fechado', 'moeda', curto(T.honorarioFechado), brl(T.honorarioFechado), delta(T.honorarioFechado, A.honorarioFechado, ma)),
-    kpiCard('Visitas realizadas', 'check', String(T.visitasRealizadas ?? 0), `${T.visitasRealizadas ?? 0} de ${T.visitas ?? 0} visitas no mês`, delta(T.visitasRealizadas, A.visitasRealizadas, ma)));
 }
 const TIPOS_PEND = {
   tar: { rot: 'Tarefa vencida', cls: 'bad', ordem: -1 },
@@ -2113,7 +2093,7 @@ function telaInicio() {
     el('b', { class: 'v' }, String(valor)), el('span', { class: 'd' + (ruim ? ' venc' : '') }, rodape));
   const macro = el('div', { class: 'kpis k5', 'aria-label': 'Resumo' },
     num5('neg', 'Em andamento', 'funil', M.negociacao, curto(M.negociacaoValor) + ' em honorários', () => { irRota('#funil'); }),
-    num5('fec', 'Fechados no mês', 'trofeu', M.fechados, curto(M.fechadosValor) + ' em honorários', () => { Object.assign(S.rel, { ano: Number(h.slice(0, 4)), mes: Number(h.slice(5, 7)) }); irRota('#relatorios'); }),
+    num5('fec', 'Fechados no mês', 'trofeu', M.fechados, curto(M.fechadosValor) + ' em honorários', () => { Object.assign(S.rel, { tipo: 'mes', ano: Number(h.slice(0, 4)), mes: Number(h.slice(5, 7)) }); irRota('#relatorios'); }),
     num5('vis', 'Próximas visitas', 'cal', M.visitas, M.visitasHoje ? `em 7 dias · ${n0(M.visitasHoje)} hoje` : 'em 7 dias', () => { Object.assign(S.vis, { modo: 'lista', status: 'Agendada', de: h, ate: M.visitasAte }); irRota('#agenda'); }),
     num5('tar', 'Tarefas abertas', 'check', M.tarefas, M.tarefasVencidas ? plural(M.tarefasVencidas, 'vencida', 'vencidas') : 'nenhuma vencida', () => { if (gestor()) { S.tar = { f: 'abertas', aba: 'todas' }; irRota('#tarefas'); } else irPara('h-tar'); }, !!M.tarefasVencidas),
     num5('par', 'Negócios parados', 'relogio', M.parados, M.parados ? 'sem novidade há dias' : 'tudo andando', () => { S.pendTipo = 'par'; render(); irPara('h-pend'); }, !!M.parados));
@@ -2552,76 +2532,178 @@ function telaParceiros() {
 }
 
 // ───────────────────────── TELA: RELATÓRIOS ─────────────────────────
+// Cada bloco vira o mesmo desenho na tela e no papel (graficosBI / kpisBI); a impressão monta as páginas em #impressao.
+const MIN_CONV = 5;   // com poucos negócios decididos a porcentagem engana: mostra "3 de 4"
+const convTxt = (f, d) => !d ? '—' : d < MIN_CONV ? `${f} de ${d}` : pct(Math.round(f / d * 1000) / 10);
+const COLS_EXEC_BI = [{ chave: 'rotulo', titulo: 'Executivo', tipo: 'texto' }, { chave: 'visitasRealizadas', titulo: 'Visitas feitas', tipo: 'numero' }, { chave: 'fechados', titulo: 'Fechados', tipo: 'numero' },
+  { chave: 'honorarioFechado', titulo: 'Honorário', tipo: 'moeda' }, { chave: 'mensalFechado', titulo: 'Valor mensal', tipo: 'moeda' }, { chave: 'conv', titulo: 'Conversão', tipo: 'texto' },
+  { chave: 'pipelineAbertas', titulo: 'Em aberto', tipo: 'numero' }, { chave: 'pipelinePonderado', titulo: 'Previsto*', tipo: 'moeda' }, { chave: 'destravar', titulo: 'A destravar', tipo: 'numero' }];
+const colsDestravar = comExec => [{ chave: 'empresa', titulo: 'Empresa', tipo: 'texto' }, comExec ? { chave: 'executivo', titulo: 'Executivo', tipo: 'texto' } : null, { chave: 'etapa', titulo: 'Etapa', tipo: 'texto' },
+  { chave: 'motivo', titulo: 'Situação', tipo: 'texto' }, { chave: 'honorario', titulo: 'Honorário', tipo: 'moeda' }].filter(Boolean);
+// nome do executivo na tabela: só leva o e-mail quando há dois com o mesmo nome
+const nomeLinha = (l, todas) => todas.filter(x => x.nome === l.nome).length > 1 ? (rotuloExec(l.executivo) || l.nome) : l.nome;
+const NOTA_PREV = () => `* Honorário em aberto multiplicado pela chance de fechar. Em aberto, previsto e a destravar: posição em ${D.fmtData(D.hojeISO())}.`;
+const rotComp = p => (p.parcial ? `${p.curto} até ${D.fmtData(p.fim).slice(0, 5)}` : p.curto);
+function tabelaExec(linhas, T, { papel = false } = {}) {
+  const ls = linhas.map(l => ({ ...l, conv: convTxt(l.fechados, l.fechados + l.perdidos) }));
+  if (!papel && BI_ESTREITO()) return ls.length ? el('div', { class: 'bicart' }, ls.map(l => el('div', null,
+    el('strong', null, l.rotulo), el('b', null, brl(l.honorarioFechado)),
+    el('span', null, `${plural(l.fechados, 'contrato', 'contratos')}, ${plural(l.visitasRealizadas, 'visita feita', 'visitas feitas')}, conversão ${l.conv}. Em aberto: ${l.pipelineAbertas}, previsto ${curto(l.pipelinePonderado)}*${l.destravar ? `, ${l.destravar} a destravar` : ''}.`)))) : el('div', { class: 'vazio' }, 'Nada neste período.');
+  if (ls.length > 1) ls.push({ rotulo: 'Total', visitasRealizadas: T.visitasRealizadas, fechados: T.fechados, honorarioFechado: T.honorarioFechado, mensalFechado: T.mensalFechado, conv: convTxt(T.fechados, T.decididos),
+    pipelineAbertas: T.pipelineAbertas, pipelinePonderado: T.pipelinePonderado, destravar: linhas.reduce((a, l) => a + (l.destravar || 0), 0) });
+  const tb = tabela(COLS_EXEC_BI, ls); if (linhas.length > 1) tb.classList.add('comtotal');
+  return tb;
+}
+function listaDestravar(r, comExec) {
+  const abrir = l => abrirPainel('oportunidade', l.id), vazio = 'Nada parado. Todos os negócios têm próxima ação.';
+  if (!BI_ESTREITO() || !r.destravar.itens.length) return tabela(colsDestravar(comExec), r.destravar.itens, abrir, vazio);
+  return el('div', { class: 'bicart' }, r.destravar.itens.map(l => el('button', { type: 'button', onclick: () => abrir(l) },
+    el('strong', null, l.empresa), el('b', null, curto(l.honorario)), el('span', null, [l.motivo, l.etapa, comExec ? l.executivo : ''].filter(Boolean).join(' · ')))));
+}
+function deltaBI(cur, ant, p) {
+  const c = Number(cur) || 0, a = Number(ant) || 0, rot = rotComp(p);
+  if (!a && !c) return el('span', { class: 'd' }, `${rot}: também zero`);
+  if (!a) return el('span', { class: 'd' }, `nada em ${rot}`);
+  const v = Math.round((c - a) / a * 100);
+  return el('span', { class: 'd' }, el('span', { class: 'delta ' + (v > 0 ? 'up' : v < 0 ? 'down' : 'eq') }, (v > 0 ? '+' : '') + v + '%'), `vs. ${rot}`);
+}
+function kpisBI(r) {
+  const T = r.totais, comps = [r.anterior, r.anoAnterior].filter(Boolean);
+  const ds = k => r.futuro ? null : comps.map(c => deltaBI(T[k], c.totais[k], c.periodo));
+  const conv = kpiCard('Conversão', 'check', convTxt(T.fechados, T.decididos), '', [el('span', { class: 'd' }, T.decididos ? `${plural(T.fechados, 'contrato fechado', 'contratos fechados')} de ${plural(T.decididos, 'negócio decidido', 'negócios decididos')}` : 'Nenhum negócio decidido'),
+    r.futuro || !r.anterior.totais.decididos ? null : el('span', { class: 'd' }, `${rotComp(r.anterior.periodo)}: ${convTxt(r.anterior.totais.fechados, r.anterior.totais.decididos)}`)]);
+  conv.id = 'rel-conv';
+  return el('div', { class: 'kpis' },
+    kpiCard('Contratos fechados', 'trofeu', String(T.fechados), '', ds('fechados')),
+    kpiCard('Honorário fechado', 'moeda', curto(T.honorarioFechado), brl(T.honorarioFechado), ds('honorarioFechado')),
+    kpiCard('Valor mensal fechado', 'repete', curto(T.mensalFechado), brl(T.mensalFechado) + ' por mês', ds('mensalFechado')), conv);
+}
+const BI_ESTREITO = () => matchMedia('(max-width:760px)').matches;
+const nomeMes = (a, m) => MES3[m - 1] + (m === 1 ? '/' + String(a).slice(2) : '');
+const milhar = v => { const x = (Number(v) || 0) / 1000; return x.toLocaleString('pt-BR', { maximumFractionDigits: x < 10 && x % 1 ? 1 : 0 }); };
+function graficosBI(r, serie, { papel = false } = {}) {
+  const ch = serie === 'mensal' ? 'mensal' : 'honorario', estreito = !papel && BI_ESTREITO();
+  const pts = (estreito ? r.evolucao.slice(-6) : r.evolucao).map(x => ({ rot: nomeMes(x.ano, x.mes), rotLongo: `${MESES[x.mes - 1]}/${x.ano}`, valor: x[ch], rotulo: milhar(x[ch]), titulo: `${brl(x[ch])}, ${plural(x.fechados, 'contrato', 'contratos')}`, atual: x.noPeriodo }));
+  const P = r.previsao, solto = [[P.vencida, 'com a previsão vencida'], [P.semData, 'sem data prevista'], [P.depois, 'para depois disso']].filter(([x]) => x.quantidade);
+  const nota = tx => el('p', { class: 'dica nota-bi' }, tx);
+  return {
+    evolucao: pts.some(p => p.valor) ? [colunas(pts, { largura: estreito ? 560 : 960, altura: papel ? 190 : 230 }), nota(`Em milhares de reais${ch === 'mensal' ? ' por mês' : ''}. ${r.futuro || !r.totais.fechados ? `${r.periodo.rotulo[0].toUpperCase() + r.periodo.rotulo.slice(1)} ainda sem contratos fechados.` : `Em verde-escuro, ${r.periodo.rotulo}.`}`)] : el('div', { class: 'vazio' }, 'Nenhum contrato fechado nestes 12 meses.'),
+    previsao: r.totais.pipelineAbertas ? [barrasH([...P.meses.map(x => ({ nome: estreito ? `${MES3[x.mes - 1][0].toUpperCase() + MES3[x.mes - 1].slice(1)}/${x.ano}` : `${MESES[x.mes - 1][0].toUpperCase() + MESES[x.mes - 1].slice(1)}/${x.ano}`, valor: x.ponderado, rotulo: curto(x.ponderado), titulo: brl(x.ponderado), sub: plural(x.quantidade, 'negócio', 'negócios') }))], { vazio: 'Nenhum negócio com previsão para os próximos 3 meses.' }),
+      solto.length ? nota('Fora do gráfico: ' + solto.map(([x, t]) => `${plural(x.quantidade, 'negócio', 'negócios')} ${t} (${curto(x.ponderado)})`).join('; ') + '.') : null, nota(`Total previsto: ${curto(r.totais.pipelinePonderado)}, contando o que está fora do gráfico. É o honorário multiplicado pela chance de fechar.`)] : el('div', { class: 'vazio' }, 'Nenhum negócio em aberto.'),
+    etapas: [barrasH(r.porEtapa.map(x => ({ nome: x.nome, valor: x.honorario, rotulo: curto(x.honorario), titulo: brl(x.honorario), sub: plural(x.quantidade, 'negócio', 'negócios') })), { vazio: 'Nenhum negócio em aberto com valor.' }), r.totais.pipelineAbertas ? nota(`Total: ${plural(r.totais.pipelineAbertas, 'negócio', 'negócios')}, ${curto(r.totais.pipelineHonorario)} em honorários.`) : null],
+    produtos: [barrasH(r.porProduto.filter(x => x.honorarioFechado > 0).slice(0, 8).map(x => ({ nome: x.nome, valor: x.honorarioFechado, rotulo: curto(x.honorarioFechado), titulo: brl(x.honorarioFechado), sub: x.pipelineHonorario ? curto(x.pipelineHonorario) + ' em aberto' : 'nada em aberto' })), { vazio: 'Nenhum contrato fechado no período.' })],
+    motivos: barrasH(r.motivosPerda.map(x => ({ nome: x.motivo, valor: x.quantidade, rotulo: String(x.quantidade), titulo: plural(x.quantidade, 'negócio', 'negócios'), sub: curto(x.honorario) })), { vazio: 'Nenhum negócio perdido no período.' }),
+  };
+}
+// três frases calculadas para abrir o relatório impresso
+function frasesBI(r) {
+  const T = r.totais, A = r.anterior, out = [];
+  if (!r.futuro && (T.honorarioFechado || A.totais.honorarioFechado)) {
+    const v = A.totais.honorarioFechado ? Math.round((T.honorarioFechado - A.totais.honorarioFechado) / A.totais.honorarioFechado * 100) : null;
+    out.push(`${T.fechados === 1 ? 'Foi fechado 1 contrato' : `Foram fechados ${T.fechados} contratos`}, com ${brl(T.honorarioFechado)} em honorários` + (v == null ? '.' : v === 0 ? `, igual a ${rotComp(A.periodo)}.` : `, ${v > 0 ? 'alta' : 'queda'} de ${Math.abs(v)}% em relação a ${rotComp(A.periodo)}.`));
+  }
+  const ca = A.totais.decididos ? A.totais.fechados / A.totais.decididos : null, c = T.decididos ? T.fechados / T.decididos : null;
+  if (!r.futuro && c != null) out.push(`Conversão de ${T.fechados} em ${T.decididos} negócios decididos` + (T.decididos >= MIN_CONV ? ` (${convTxt(T.fechados, T.decididos)})` : '') + (ca == null || Math.abs(c - ca) < .005 ? '.' : `, ${c > ca ? 'acima' : 'abaixo'} de ${rotComp(A.periodo)} (${A.totais.fechados} de ${A.totais.decididos}).`));
+  if (r.destravar.quantidade) out.push(`${plural(r.destravar.quantidade, 'negócio está parado ou sem próxima ação', 'negócios estão parados ou sem próxima ação')}, somando ${brl(r.destravar.honorario)} em honorários.`);
+  const m = r.motivosPerda[0]; if (m) out.push(`Motivo de perda mais comum: ${m.motivo} (${m.quantidade} de ${T.perdidos}).`);
+  return out;
+}
+function montarImpressao(r) {
+  document.getElementById('impressao')?.remove();
+  const ger = gestor() && !exec(), g = graficosBI(r, 'honorario', { papel: true });
+  const bl = (titulo, ...c) => el('section', { class: 'ib' }, el('h2', null, titulo), c);
+  const quem = [gestor() ? (exec() ? 'Carteira de ' + nomeExec(exec()) : 'Todos os executivos') : 'Carteira de ' + (me()?.nome || ''), S.rel.parceiro ? 'Parceiro: ' + nomeParc(S.rel.parceiro) : ''].filter(Boolean).join(' · ');
+  const agora = new Date(), emissao = `${D.fmtData(r.hoje)} às ${String(agora.getHours()).padStart(2, '0')}:${String(agora.getMinutes()).padStart(2, '0')}`;
+  const ex = r.porExecutivo.filter(l => l.visitasRealizadas || l.fechados || l.perdidos || l.pipelineAbertas).map(l => ({ ...l, rotulo: nomeLinha(l, r.porExecutivo) }));
+  const C = (chave, titulo, tipo = 'texto') => ({ chave, titulo, tipo });
+  const fr = frasesBI(r), pos = `posição em ${D.fmtData(r.hoje)}`;
+  const no = el('div', { id: 'impressao' },
+    el('header', null, el('img', { src: './img/assinatura_horizontal.svg?v=20270101e', alt: 'CKS⁴ CRM', height: '34' }), el('div', null, el('h1', null, 'Resultados: ' + r.periodo.rotulo), el('p', null, quem + (r.emAndamento ? ` · em andamento, até ${D.fmtData(r.hoje)}` : '') + (S.demo ? ' · DADOS DE EXEMPLO' : '')), el('p', { class: 'em' }, `Emitido em ${emissao}${me()?.nome ? ' por ' + me().nome : ''}`))),
+    fr.length ? el('ul', { class: 'ifr' }, fr.map(x => el('li', null, x))) : null,
+    kpisBI(r),
+    bl(`O que destravar primeiro (${pos})`, tabela(colsDestravar(ger), r.destravar.itens, null, 'Nada parado.')),
+    bl('Evolução em 12 meses: honorário fechado', g.evolucao), bl(`Previsão de fechamento (${pos})`, g.previsao),
+    bl(`Negócios em aberto por etapa (${pos})`, g.etapas),
+    ger ? bl('Desempenho por executivo', tabelaExec(ex, r.totais, { papel: true }), el('p', { class: 'dica' }, NOTA_PREV())) : null,
+    bl('Honorário por produto', g.produtos), bl('Por que perdemos', g.motivos),
+    bl(`Contratos fechados (${r.fechados.length})`, tabela([C('dataFechamento', 'Data', 'data'), C('empresa', 'Empresa'), ger ? C('executivo', 'Executivo') : null, C('tese', 'Produtos'), C('honorarioEstimado', 'Honorário', 'moeda'), C('valorMensal', 'Valor mensal', 'moeda')].filter(Boolean), r.fechados)),
+    el('p', { class: 'dica ifim' }, 'Os honorários são os valores estimados no fechamento de cada contrato, não o que já foi recebido.'));
+  document.body.append(no);
+  return no;
+}
+let _tituloAntes = null;
+function imprimirRelatorio(r) {
+  const no = montarImpressao(r), img = no.querySelector('img');
+  const abrir = () => { _tituloAntes = document.title; document.title = `CKS4 - Resultados - ${r.periodo.rotulo.replace('/', '-').replace('º', 'o')}`; window.print(); };
+  if (img.complete) abrir(); else { img.onload = img.onerror = abrir; }
+}
+addEventListener('afterprint', () => { document.getElementById('impressao')?.remove(); if (_tituloAntes != null) { document.title = _tituloAntes; _tituloAntes = null; } });
+// Ctrl+P na tela de relatórios também sai no formato de papel
+addEventListener('beforeprint', () => {
+  if (S.rota === 'relatorios' && me()) montarImpressao(R.painelBI(ST(), { tipo: S.rel.tipo, ano: S.rel.ano, mes: S.rel.mes, executivo: exec(), parceiroId: S.rel.parceiro || null, hoje: D.hojeISO() }));
+  else document.getElementById('impressao')?.remove();   // nunca reaproveita uma folha antiga (outra carteira ou outro usuário)
+});
 function telaRelatorios() {
   const F = S.rel, h = D.hojeISO(), ex = exec();
-  const filtro = { ano: F.ano, mes: F.mes, executivo: ex, parceiroId: F.parceiro || null, hoje: h };
-  const r = R.relatorioMensal(ST(), filtro);
+  const r = R.painelBI(ST(), { tipo: F.tipo, ano: F.ano, mes: F.mes, executivo: ex, parceiroId: F.parceiro || null, hoje: h });
+  const noPer = { mes: 'no mês', tri: 'no trimestre', ano: 'no ano' }[r.periodo.tipo];
   const T = r.totais;
   const anoAt = Number(h.slice(0, 4));
   const anos = []; for (let a = anoAt + 1; a >= anoAt - 4; a--) anos.push([a, String(a)]);
   const ger = gestor() && !ex;
   const C = (chave, titulo, tipo = 'texto') => ({ chave, titulo, tipo });
-  const colsExec = [C('rotulo', 'Executivo'), C('visitas', 'Visitas', 'numero'), C('visitasRealizadas', 'Realizadas', 'numero'), C('fechados', 'Fechados', 'numero'),
-    C('honorarioFechado', 'Honorário', 'moeda'), C('mensalFechado', 'Mensal', 'moeda'), C('perdidos', 'Perdidos', 'numero'), C('winRate', 'Conversão', 'pct'),
-    C('pipelineAbertas', 'Abertas', 'numero'), C('pipelinePonderado', 'Ponderado', 'moeda')];
   const linhasExec = (r.porExecutivo || []).map(l => ({ ...l, rotulo: rotuloExec(l.executivo) || l.nome }));
   const temNum = (l, ks) => ks.some(k => Number(l[k]) > 0);
   const linhasExecVis = linhasExec.filter(l => temNum(l, ['visitas', 'visitasRealizadas', 'fechados', 'honorarioFechado', 'mensalFechado', 'perdidos', 'pipelineAbertas', 'pipelinePonderado']));
   const linhasParcVis = (r.porParceiro || []).filter(l => l.parceiroId ? temNum(l, ['contasComoParceiro', 'contasComoSubparceiro', 'contasComoIndicador', 'fechados', 'honorarioFechado', 'comissaoPrevista', 'comissaoMensalPrevista', 'pipelineAbertas', 'indicacoes']) : temNum(l, ['fechados', 'honorarioFechado']));
   const blocos = [
-    { bloco: 'resumo', rotulo: 'Resumo do mês (indicadores)', gerar: () => R.gerarCSV(R.linhasTotais(T), R.COLUNAS_TOTAIS) },
+    { bloco: 'resumo', rotulo: 'Resumo do período (indicadores)', gerar: () => R.gerarCSV(R.linhasTotais(T), R.COLUNAS_TOTAIS) },
     gestor() ? { bloco: 'executivos', rotulo: 'Por executivo', gerar: () => R.gerarCSV(linhasExec, R.COLUNAS.porExecutivo) } : null,
     { bloco: 'parceiros', rotulo: 'Por parceiro', gerar: () => R.csvPorParceiro(r) },
     { bloco: 'produtos', rotulo: 'Por produto', gerar: () => R.gerarCSV(r.porProduto || [], R.COLUNAS.porProduto) },
     { bloco: 'fechados', rotulo: 'Contratos fechados', gerar: () => R.gerarCSV(r.fechados || [], R.COLUNAS.oportunidades) },
-    { bloco: 'visitas', rotulo: 'Visitas do mês', gerar: () => R.gerarCSV(r.visitas || [], R.COLUNAS.visitas) },
+    { bloco: 'visitas', rotulo: 'Visitas do período', gerar: () => R.gerarCSV(r.visitas || [], R.COLUNAS.visitas) },
     { bloco: 'etapas', rotulo: 'Pipeline por etapa', gerar: () => R.gerarCSV(r.porEtapa || [], R.COLUNAS.porEtapa || [C('nome', 'Etapa'), C('quantidade', 'Qtde', 'numero'), C('credito', 'Crédito', 'moeda'), C('honorario', 'Honorário', 'moeda'), C('ponderado', 'Ponderado', 'moeda'), C('mensal', 'Mensal', 'moeda')]) },
     { bloco: 'perdidos', rotulo: 'Perdidos', gerar: () => R.gerarCSV(r.perdidos || [], R.COLUNAS.oportunidades) },
     { bloco: 'motivos', rotulo: 'Motivos de perda', gerar: () => R.gerarCSV(r.motivosPerda || [], R.COLUNAS.motivosPerda) }].filter(Boolean);
   const head = el('div', { class: 'phead' },
-    el('div', { class: 'tt' }, el('h1', null, 'Relatório de ' + (r.periodo?.rotulo || `${MESES[F.mes - 1]}/${F.ano}`)),
-      el('div', { class: 'sub' }, [gestor() ? (ex ? 'Carteira de ' + nomeExec(ex) : 'Todos os executivos') : 'Sua carteira', F.parceiro ? 'parceiro ' + (nomeParc(F.parceiro) || '') : ''].filter(Boolean).join(' · '))),
+    el('div', { class: 'tt' }, el('h1', null, 'Resultados: ' + r.periodo.rotulo),
+      el('div', { class: 'sub' }, [gestor() ? (ex ? 'Carteira de ' + nomeExec(ex) : 'Todos os executivos') : 'Sua carteira', F.parceiro ? 'parceiro ' + (nomeParc(F.parceiro) || '') : '', r.emAndamento ? `em andamento, até ${D.fmtData(h)}` : ''].filter(Boolean).join(' · '))),
     el('div', { class: 'acts' },
-      el('select', { id: 'rel-mes', class: 'fsel', 'aria-label': 'Mês', onchange: ev => { F.mes = Number(ev.target.value); render(); } }, opcoes(MESES.map((m, i) => [i + 1, m[0].toUpperCase() + m.slice(1)]), F.mes, null)),
+      el('div', { class: 'seg', role: 'group', 'aria-label': 'Período', id: 'rel-tipo' }, [['mes', 'Mês'], ['tri', 'Trimestre'], ['ano', 'Ano']].map(([k, l]) => el('button', { type: 'button', 'data-tipo': k, 'aria-pressed': String(r.periodo.tipo === k), onclick: () => { F.tipo = k; render(); } }, l))),
+      r.periodo.tipo === 'ano' ? null : r.periodo.tipo === 'tri'
+        ? el('select', { id: 'rel-tri', class: 'fsel', 'aria-label': 'Trimestre', onchange: ev => { F.mes = Number(ev.target.value); render(); } }, opcoes([1, 4, 7, 10].map((m, i) => [m, `${i + 1}º trimestre`]), r.periodo.mes, null))
+        : el('select', { id: 'rel-mes', class: 'fsel', 'aria-label': 'Mês', onchange: ev => { F.mes = Number(ev.target.value); render(); } }, opcoes(MESES.map((m, i) => [i + 1, m[0].toUpperCase() + m.slice(1)]), F.mes, null)),
       el('select', { id: 'rel-ano', class: 'fsel', 'aria-label': 'Ano', onchange: ev => { F.ano = Number(ev.target.value); render(); } }, opcoes(anos, F.ano, null)),
       el('select', { id: 'rel-parc', class: 'fsel' + (F.parceiro ? ' on' : ''), 'aria-label': 'Parceiro', onchange: ev => { F.parceiro = ev.target.value; render(); } },
         opcoes(ST().parceiros.slice().sort((a, b) => String(a.nome).localeCompare(String(b.nome), 'pt-BR')).map(p => [p._id, p.nome]), F.parceiro, 'Todos os parceiros')),
-      el('button', { type: 'button', class: 'btn', id: 'relExp', 'aria-haspopup': 'menu', onclick: ev => menuExportar(ev.currentTarget, blocos) }, ico('down'), 'Exportar', ico('chevd'))));
-  // evolução 6 meses
-  const pts = [];
-  for (let k = 5; k >= 0; k--) {
-    let a = F.ano, m = F.mes - k; while (m < 1) { m += 12; a--; }
-    const t = k === 0 ? T : R.relatorioMensal(ST(), { ano: a, mes: m, executivo: ex, parceiroId: F.parceiro || null, hoje: h }).totais;
-    pts.push({ rot: MES3[m - 1], rotLongo: `${MESES[m - 1]}/${a}`, valor: t.mensalFechado || 0, rotulo: curto(t.mensalFechado || 0), titulo: brl(t.mensalFechado || 0) + `/mês · ${plural(t.fechados, 'contrato', 'contratos')} · honorário ${brl(t.honorarioFechado)}`, atual: k === 0 });
-  }
-  // conversão = ganhos ÷ decididos (ganhos + perdidos) no mês: nunca passa de 100%. As outras barras são só quantidades.
-  const conv = [['Visitas realizadas', T.visitasRealizadas], ['Empresas visitadas', T.empresasVisitadas], ['Propostas enviadas', T.propostasEnviadas], ['Negócios decididos', T.decididos], ['Contratos fechados', T.fechados]];
-  const maxC = Math.max(1, ...conv.map(x => Number(x[1]) || 0));
-  const gConv = el('div', { class: 'conv', id: 'rel-conv' },
-    el('div', { class: 'conv-n' }, el('b', null, T.winRate == null ? '—' : pct(T.winRate)), el('span', null, T.decididos ? `${plural(T.fechados, 'contrato fechado', 'contratos fechados')} de ${plural(T.decididos, 'negócio decidido', 'negócios decididos')} no mês` : 'Nenhum negócio decidido no mês')),
-    conv.map(([l, v], i) => el('div', { class: 'cv' }, el('span', null, l), el('span', { class: 'trk' }, el('i', { style: { width: (100 * (Number(v) || 0) / maxC) + '%', '--o': String(1 - i * .14) } })), el('span', { class: 'q' }, String(v ?? 0)))),
-    el('p', { class: 'dica', style: { margin: 0 } }, 'Conversão = fechados ÷ decididos (fechados + perdidos) no mês. As barras mostram quantidades, não uma etapa saindo da outra.'));
+      el('button', { type: 'button', class: 'btn', id: 'relExp', 'aria-haspopup': 'menu', onclick: ev => menuExportar(ev.currentTarget, blocos) }, ico('down'), 'Exportar', ico('chevd')),
+      btn('Imprimir ou PDF', () => imprimirRelatorio(r), 'pri', { icone: 'imprimir' })));
+  const g = graficosBI(r, F.serie === 'mensal' ? 'mensal' : 'honorario');
+  const serie = el('div', { class: 'seg', role: 'group', 'aria-label': 'Valor do gráfico', id: 'rel-serie' }, [['honorario', 'Honorário'], ['mensal', 'Valor mensal']].map(([k, l]) => el('button', { type: 'button', 'aria-pressed': String((F.serie || 'honorario') === k), onclick: () => { F.serie = k; render(); } }, l)));
+  const hoje = el('span', { class: 'posicao' }, `posição em ${D.fmtData(h)}`);
   const charts = el('div', { class: 'charts' },
-    card('Valor mensal fechado – últimos 6 meses', colunas(pts), { extra: el('span', { style: { fontSize: '12.5px', color: 'var(--mut)' } }, 'R$/mês') }),
-    card('Conversão do mês', gConv),
-    gestor() ? card('Honorário fechado por executivo', barrasH(linhasExec.filter(x => x.honorarioFechado > 0 || x.fechados).map(x => ({ nome: x.nome, valor: x.honorarioFechado, rotulo: curto(x.honorarioFechado), titulo: brl(x.honorarioFechado), sub: x.fechados ? plural(x.fechados, 'contrato', 'contratos') : '' })), { vazio: 'Nenhum contrato fechado no mês.' })) : null,
-    card('Honorário por pessoa (parceiro, subparceiro, indicador)', [T.fechadosComParceiro ? el('p', { class: 'dica', id: 'rel-hon-parc', style: { margin: '0 0 12px' } }, el('strong', null, brl(T.honorarioComParceiro)), ` em ${plural(T.fechadosComParceiro, 'contrato', 'contratos')} com parceiro, cada um contado uma vez. Um contrato pode ter mais de um participante: as barras não somam.`) : null,
-      barrasH((r.porParceiro || []).filter(x => x.parceiroId && x.honorarioFechado > 0).map(x => ({ nome: x.nome + (x.categoria && x.categoria !== 'parceiro' ? ` (${x.categoria === 'subparceiro' ? 'sub' : 'ind.'})` : ''), valor: x.honorarioFechado, rotulo: curto(x.honorarioFechado), titulo: brl(x.honorarioFechado), sub: x.comissaoPrevista ? 'comissão ' + curto(x.comissaoPrevista) : '' })), { vazio: 'Nenhum contrato fechado com parceiro no mês.' })]));
+    card('O que destravar primeiro', [r.destravar.quantidade ? el('p', { class: 'semmov' }, `${plural(r.destravar.quantidade, 'negócio parado ou sem próxima ação', 'negócios parados ou sem próxima ação')}, somando ${brl(r.destravar.honorario)} em honorários.${r.destravar.quantidade > 10 ? ' Abaixo, os 10 maiores.' : ''}`) : null,
+      listaDestravar(r, ger)], { id: 'bi-destravar', cls: 'larga', flush: true, extra: hoje.cloneNode(true) }),
+    card(BI_ESTREITO() ? 'Últimos 6 meses' : 'Evolução em 12 meses', g.evolucao, { id: 'bi-evolucao', cls: 'larga', extra: serie }),
+    card('Previsão de fechamento', g.previsao, { id: 'bi-previsao', extra: hoje }),
+    card('Negócios em aberto por etapa', g.etapas, { id: 'bi-etapas', extra: hoje.cloneNode(true) }),
+    gestor() && !ex ? card('Desempenho por executivo', [tabelaExec(linhasExecVis.map(l => ({ ...l, rotulo: nomeLinha(l, linhasExec) })), T),
+      linhasExec.length > linhasExecVis.length ? el('div', { class: 'semmov' }, 'Sem movimento no período: ', linhasExec.filter(l => !linhasExecVis.includes(l)).map(l => l.nome).join(', ')) : null, el('div', { class: 'semmov' }, NOTA_PREV())], { id: 'executivos', cls: 'larga', flush: true }) : null,
+    card('Honorário por produto', g.produtos, { id: 'bi-produtos' }),
+    card('Por que perdemos', g.motivos, { id: 'bi-motivos' }));
   const met = (l, v, sub, tit) => el('div', { class: 'met' }, el('div', { class: 'ml' }, l), el('div', { class: 'mv', title: tit || '' }, v), sub ? el('small', null, sub) : null);
   const mets = el('div', { class: 'mets' },
     met('Mensal × 12', curto(T.arrFechado), null, brl(T.arrFechado)),
-    met('Comissões (total)', curto(T.comissaoTotalFechada ?? T.comissaoParceiroFechada), T.comissaoParceiroMensalFechada ? curto(T.comissaoParceiroMensalFechada) + '/mês' : null, brl(T.comissaoTotalFechada ?? T.comissaoParceiroFechada)),
-    met('Comissão de parceiros', curto(T.comissaoPorPapel?.parceiro ?? 0), null, brl(T.comissaoPorPapel?.parceiro ?? 0)),
-    met('Comissão de subparceiros', curto(T.comissaoPorPapel?.subparceiro ?? 0), null, brl(T.comissaoPorPapel?.subparceiro ?? 0)),
-    met('Comissão de indicadores', curto(T.comissaoPorPapel?.indicador ?? 0), null, brl(T.comissaoPorPapel?.indicador ?? 0)),
-    met('Visitas no mês', String(T.visitas ?? 0)), met('Agendadas (pendentes)', String(T.visitasAgendadas ?? 0)), met('Canceladas', String(T.visitasCanceladas ?? 0)),
-    met('Taxa de realização', pct(T.taxaRealizacao), T.visitasBaseTaxa != null ? `${T.visitasRealizadas ?? 0} de ${T.visitasBaseTaxa} visitas já vencidas` : null),
-    met('Visitadas que receberam proposta', pct(T.conversaoVisitaProposta), T.empresasVisitadasComProposta != null ? `${T.empresasVisitadasComProposta} de ${T.empresasVisitadas ?? 0} empresas visitadas` : null),
-    met('Propostas enviadas', String(T.propostasEnviadas ?? 0)), met('Conversão (fechados ÷ decididos)', pct(T.winRate), `${T.fechados ?? 0} ganhos × ${T.perdidos ?? 0} perdidos`),
+    met('Comissões (total)', curto(T.comissaoTotalFechada), T.comissaoParceiroMensalFechada ? curto(T.comissaoParceiroMensalFechada) + '/mês' : null, brl(T.comissaoTotalFechada)),
+    met('Comissão de parceiros', curto(T.comissaoPorPapel.parceiro), null, brl(T.comissaoPorPapel.parceiro)),
+    met('Comissão de subparceiros', curto(T.comissaoPorPapel.subparceiro), null, brl(T.comissaoPorPapel.subparceiro)),
+    met('Comissão de indicadores', curto(T.comissaoPorPapel.indicador), null, brl(T.comissaoPorPapel.indicador)),
+    met('Visitas realizadas', String(T.visitasRealizadas), `${T.visitasAgendadas} agendadas, ${T.visitasCanceladas} canceladas`),
+    met('Taxa de realização', pct(T.taxaRealizacao), `${T.visitasRealizadas} de ${T.visitasBaseTaxa} visitas já vencidas`),
+    met('Propostas enviadas', String(T.propostasEnviadas)),
     met('Ticket médio', curto(T.ticketMedio), null, brl(T.ticketMedio)), met('Ciclo médio', T.cicloMedioDias == null ? '—' : T.cicloMedioDias + ' dias'),
-    met('Novas empresas / oportunidades', `${T.novasEmpresas ?? 0} / ${T.novasOportunidades ?? 0}`),
-    met('Pipeline ponderado', curto(T.pipelinePonderado), `${T.pipelineAbertas ?? 0} abertas`, brl(T.pipelinePonderado)), met('Mensal ponderado (pipeline)', curto(T.pipelineMensalPonderado), null, brl(T.pipelineMensalPonderado)),
-    met('Previstos para o mês', curto(T.previstosNoMesPonderado), `${plural(T.previstosNoMes ?? 0, 'oportunidade', 'oportunidades')}, ponderado`, brl(T.previstosNoMesPonderado)));
+    met('Novas empresas / oportunidades', `${T.novasEmpresas} / ${T.novasOportunidades}`));
   const LIMT = 10;
   const bloco = (id, titulo, cols, linhas, onRow, semMov = []) => {
     const aberto = S.relAbertos?.has(id), corta = linhas.length > LIMT && !aberto;
@@ -2631,25 +2713,22 @@ function telaRelatorios() {
       linhas.length > LIMT ? el('div', { class: 'tmais' }, btn(aberto ? 'Mostrar menos' : `Ver todas (${linhas.length})`, () => { (S.relAbertos ||= new Set())[aberto ? 'delete' : 'add'](id); render(); }, 'sm ghost')) : null], { flush: true, cnt: linhas.length }));
   };
   const abrirOp = l => abrirPainel('oportunidade', l.id);
-  return el('div', null, head, kpisMes(F.ano, F.mes), charts,
-    el('h2', { style: { margin: '28px 0 12px', fontSize: '16px' } }, 'Outros indicadores'), mets,
-    cardFeitoAssistente(),
+  return el('div', { class: 'bi' }, head, kpisBI(r), charts,
+    el('h2', { style: { margin: '28px 0 12px', fontSize: '16px' } }, 'Detalhes ' + noPer), mets,
+    T.fechadosComParceiro ? el('p', { class: 'dica', id: 'rel-hon-parc', style: { margin: '0 0 16px' } }, el('strong', null, brl(T.honorarioComParceiro)), ` em ${plural(T.fechadosComParceiro, 'contrato', 'contratos')} com parceiro, cada um contado uma vez.`) : null,
     bloco('produtos', 'Por produto', [C('nome', 'Produto'), C('fechados', 'Fechados', 'numero'), C('creditoFechado', 'Crédito fechado', 'moeda'), C('honorarioFechado', 'Honorário fechado', 'moeda'),
       C('mensalFechado', 'Mensal fechado', 'moeda'), C('pipelineAbertas', 'Em aberto', 'numero'), C('pipelineHonorario', 'Honorário em aberto', 'moeda'), C('perdidos', 'Perdidos', 'numero')], r.porProduto || []),
-    gestor() ? bloco('executivos', 'Por executivo', colsExec, linhasExecVis, null, linhasExec.filter(l => !linhasExecVis.includes(l)).map(l => l.nome)) : null,
     bloco('parceiros', 'Por parceiro, subparceiro e indicador', [C('nome', 'Nome'), C('categoriaNome', 'Categoria'), C('contasComoParceiro', 'Como parceiro', 'numero'), C('contasComoSubparceiro', 'Como subparc.', 'numero'),
       C('contasComoIndicador', 'Como indicador', 'numero'), C('fechados', 'Fechados', 'numero'), C('honorarioFechado', 'Honorário das contas', 'moeda'),
       C('pipelineAbertas', 'Abertas', 'numero'), C('comissaoPrevista', 'Comissão total', 'moeda'), C('comissaoMensalPrevista', 'Comissão mensal', 'moeda')],
     linhasParcVis, l => l.parceiroId && abrirPainel('parceiro', l.parceiroId), (r.porParceiro || []).filter(l => l.parceiroId && !linhasParcVis.includes(l)).map(l => l.nome)),
     bloco('fechados', 'Contratos fechados', [C('dataFechamento', 'Data', 'data'), C('empresa', 'Empresa'), ger ? C('executivo', 'Executivo') : null, C('tese', 'Produtos'), C('participantesTexto', 'Participantes'),
       C('honorarioEstimado', 'Honorário', 'moeda'), C('valorMensal', 'Mensal', 'moeda'), C('comissaoVista', F.parceiro ? 'Comissão da pessoa' : 'Comissão total', 'moeda'), C('comissaoDetalhe', 'Por papel')].filter(Boolean), r.fechados || [], abrirOp),
-    bloco('visitas', 'Visitas do mês', [C('data', 'Data', 'data'), C('hora', 'Hora'), C('empresa', 'Empresa'), ger ? C('executivo', 'Executivo') : null, C('tipo', 'Tipo'), C('status', 'Status'),
+    bloco('visitas', 'Visitas do período', [C('data', 'Data', 'data'), C('hora', 'Hora'), C('empresa', 'Empresa'), ger ? C('executivo', 'Executivo') : null, C('tipo', 'Tipo'), C('status', 'Status'),
       C('resultado', 'Resultado'), C('proximoPasso', 'Próximo passo')].filter(Boolean), r.visitas || [], l => abrirPainel('visita', l.id)),
-    bloco('etapas', 'Pipeline por etapa (situação atual)', [C('nome', 'Etapa'), C('quantidade', 'Qtde', 'numero'), C('credito', 'Crédito', 'moeda'), C('honorario', 'Honorário', 'moeda'),
-      C('ponderado', 'Ponderado', 'moeda'), C('mensal', 'Mensal', 'moeda')], r.porEtapa || []),
     bloco('perdidos', 'Perdidos', [C('dataPerda', 'Data', 'data'), C('empresa', 'Empresa'), ger ? C('executivo', 'Executivo') : null, C('tese', 'Produtos'), C('motivoPerda', 'Motivo'),
       C('honorarioEstimado', 'Honorário', 'moeda')].filter(Boolean), r.perdidos || [], abrirOp),
-    bloco('motivos', 'Motivos de perda', [C('motivo', 'Motivo'), C('quantidade', 'Qtde', 'numero'), C('pct', '%', 'pct')], r.motivosPerda || []));
+    cardFeitoAssistente());
 }
 
 // gestor: filtro "Feito pela assistente" (auditoria), respeitando o seletor de executivo

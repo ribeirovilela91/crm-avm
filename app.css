@@ -811,3 +811,44 @@ body.off .sem-net{display:flex;align-items:center;gap:8px;flex:1 1 100%;padding:
 .olho{position:absolute;right:0;top:0;bottom:0;width:46px;display:grid;place-items:center;border:0;background:none;color:var(--mut);cursor:pointer;border-radius:var(--r-sm)}
 .olho:hover{color:var(--pri)}
 .olho:focus-visible{outline:2px solid var(--pri);outline-offset:-3px}
+
+/* ───────── BI e relatório impresso ───────── */
+.charts .larga{grid-column:1/-1}
+.posicao{font-size:12.5px;color:var(--mut)}
+.nota-bi{margin:12px 0 0;font-size:12.5px;color:var(--mut)}
+.bi .hb .n,#impressao .hb .n{white-space:normal;line-height:1.25}
+.nota-bi+.nota-bi{margin-top:4px}
+.bi .phead .acts{flex-wrap:wrap}
+#impressao{display:none}
+.comtotal tbody tr:last-child td{font-weight:600;border-top:1px solid var(--mut2)}
+.bicart{display:flex;flex-direction:column}
+.bicart>*{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:12px 16px;border:0;border-top:1px solid var(--line);background:none;text-align:left;font:inherit;color:var(--ink);min-height:44px}
+.bicart>button{cursor:pointer}.bicart b{font-variant-numeric:tabular-nums;font-weight:600}.bicart strong{font-weight:600}
+.bicart span{grid-column:1/-1;color:var(--mut);font-size:13px;line-height:1.45}
+@media print{
+  @page relatorio{size:A4 portrait;margin:14mm 13mm 16mm;@bottom-left{content:"CKS⁴ CRM. Uso interno.";font:9px Inter,Arial,sans-serif;color:#555}@bottom-right{content:"Página " counter(page) " de " counter(pages);font:9px Inter,Arial,sans-serif;color:#555}}
+  body:has(>#impressao){display:block;background:#fff;height:auto;overflow:visible}
+  body:has(>#impressao)>:not(#impressao){display:none!important}
+  html:has(#impressao){color-scheme:light;height:auto;overflow:visible;background:#fff}
+  #impressao{page:relatorio;padding-right:2px;display:block;color:#111;font-size:11px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  #impressao header{display:flex;justify-content:space-between;align-items:center;gap:20px;flex-direction:row-reverse;border-bottom:2px solid #0b3323;padding-bottom:10px;margin-bottom:12px}
+  #impressao h1{font-size:20px;letter-spacing:-.01em}
+  #impressao header p{margin:2px 0 0;color:#333}#impressao .em{color:#666;font-size:10px}
+  #impressao .ifr{margin:0 0 14px;padding-left:16px;font-size:12px;line-height:1.5}
+  #impressao .kpis{grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:14px}
+  #impressao .kpi{padding:10px;box-shadow:none;border-color:#bbb;gap:3px}
+  #impressao .kpi .l{font-size:10px;color:#333}#impressao .kpi .l .ico{display:none}
+  #impressao .kpi .v{font-size:19px}#impressao .kpi .d{font-size:9.5px;color:#444;gap:4px}
+  #impressao .ib{margin-bottom:16px;break-inside:avoid}
+  #impressao .ib:has(tbody tr:nth-child(12)){break-inside:auto}
+  #impressao h2{font-size:13px;margin:0 0 8px;break-after:avoid;color:#0b3323}
+  #impressao .hbars{gap:6px}#impressao .hb{grid-template-columns:150px minmax(0,1fr) 190px;font-size:11px;gap:10px}
+  #impressao .hb .trk{height:9px}#impressao .hb .q small{display:inline;margin-left:6px;color:#444}
+  #impressao .scroll{overflow:visible}#impressao table{width:100%;font-size:10.5px;border-collapse:collapse}
+  #impressao thead{display:table-header-group}#impressao tr{break-inside:avoid}
+  #impressao th,#impressao td{padding:5px 6px;border-bottom:1px solid #ccc;white-space:normal;background:none;position:static}
+  #impressao th:first-child,#impressao td:first-child{min-width:26mm}
+  #impressao th{color:#333;border-bottom-color:#555}#impressao td.n,#impressao th.n{white-space:nowrap}
+  #impressao .dica,#impressao .vazio{color:#444;font-size:10px;padding:0;text-align:left}
+  #impressao .ifim{border-top:1px solid #ccc;padding-top:8px}
+}

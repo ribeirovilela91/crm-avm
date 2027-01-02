@@ -35,6 +35,7 @@ const P = {
   cal: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4',
   funil: 'M4 5h16l-6 7.5V19l-4 2v-8.5z',
   predio: 'M4 21V5l8-2v18M12 8h8v13M8 8h.01M8 12h.01M8 16h.01M16 12h.01M16 16h.01M2 21h20',
+  imprimir: 'M7 8V3h10v5M7 17H4v-7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7h-3M7 14h10v7H7z',
   aperto: 'M8 12.5 11 15.5c.8.8 2 .8 2.8 0l4.7-4.7M2 9l4-4 5 2 2-1 3 1 4 4-2.5 2.5M2 9l4.5 4.5M6.5 13.5l2.5 2.5M9 16l1.5 1.5M11 6l-3.5 3.5c-.6.6-.6 1.5 0 2.1.6.6 1.5.6 2.1 0L12 9',
   grafico: 'M4 20V10M10 20V4M16 20v-7M21 20H3',
   mais: 'M12 5v14M5 12h14',
@@ -317,12 +318,12 @@ export function barrasH(itens, { cor = null, vazio = 'Sem dados no período.' } 
   if (!itens.length || max <= 0) return el('div', { class: 'vazio' }, vazio);
   return el('div', { class: 'hbars' }, itens.map(i => el('div', { class: 'hb', title: `${i.nome}: ${i.titulo || i.rotulo}` },
     el('span', { class: 'n' }, i.nome),
-    el('span', { class: 'trk' }, el('i', { style: { width: (100 * (Number(i.valor) || 0) / max).toFixed(1) + '%', background: i.cor || cor || '' } })),
+    el('span', { class: 'trk' }, Number(i.valor) > 0 ? el('i', { style: { width: (100 * Number(i.valor) / max).toFixed(1) + '%', background: i.cor || cor || '' } }) : null),
     el('span', { class: 'q' }, i.rotulo, i.sub ? el('small', null, i.sub) : null))));
 }
 // colunas verticais (evolução mensal): pts [{rot, valor, rotulo, atual}]
-export function colunas(pts, { altura = 200 } = {}) {
-  const W = 560, H = altura, pb = 26, pt = 22, n = pts.length;
+export function colunas(pts, { altura = 200, largura = 560 } = {}) {
+  const W = largura, H = altura, pb = 26, pt = 22, n = pts.length;
   const max = Math.max(1, ...pts.map(p => Number(p.valor) || 0));
   const bw = Math.min(56, (W / n) * .5), passo = W / n;
   const g = [];
